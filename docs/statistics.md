@@ -1,5 +1,27 @@
 # Feature analysis and reporting
 
+## Desktop workflow
+
+1. Open the scenes or Parquet datasets to compare. For a labeled analysis,
+   apply the same dataset specification to each scene and use its class
+   mapping. Keep one entry per scene when comparing across scenes.
+2. Select **Analyze scenes → All open scenes** to get both pooled and
+   per-scene results. Choose **Current scene** for a single scene.
+3. Leave **Distributions and correlations only** clear to include class
+   separability. Set **Positive class** to the class of interest, for example
+   `crack`. The default maximum sample size is 20,000 points per population.
+4. Choose a report directory. Open `report.html` there to revisit the interactive
+   figures and tables. Compare **Feature ranking** with **Per-scene and pooled
+   separability** to check whether a feature's ranking and direction hold
+   across scenes.
+
+The report analyzes computed feature columns. Source attributes included
+directly in a dataset specification are retained for export. To analyze the
+color channels as features, compute `red_raw`, `green_raw` and `blue_raw` and
+select those columns for analysis.
+
+## Command line
+
 Use `torino-features analyze` on untransformed feature caches or datasets made
 with the same recipe. The selected columns must have matching feature
 definitions and standardization across scenes.

@@ -34,7 +34,9 @@ the IDE.
 
 1. Use **Open scenes** to select LAS, LAZ, PLY, E57 or Parquet files. Select
    a scene in the sidebar and confirm its label field if you need class
-   displays or raw label statistics.
+   displays or raw label statistics. **Remove selected scene** closes the
+   selected scene in the current session and preserves its files. Save any
+   computed cache or applied dataset you want to keep before closing it.
 2. Enter one or more radii or neighbor counts. Use the radius unit that the
    source coordinates are expressed in. Select features and click
    **Compute selected features**. To fit offset at a separate scale, select

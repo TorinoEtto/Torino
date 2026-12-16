@@ -102,6 +102,12 @@ def _exercise(scene, capture, dataset_path):
                 if capture:
                     window.views.save_snapshot(capture / "parquet-linked-views.png")
                 print("Reopened a Parquet dataset without XYZ and rendered its saved features using verified source geometry.")
+                window.remove_scene_button.click()
+                assert window.library.count() == 1 and window.current_scene().path == scene.resolve()
+                window.remove_scene_button.click()
+                assert window.library.count() == 0 and window.views.canvas.currentIndex() == 0
+                assert window.views.points is None and dataset_path.is_file() and scene.is_file()
+                print("Removed both scenes from the session and retained their source files.")
                 timer.stop()
                 window.close()
                 app.exit(0)

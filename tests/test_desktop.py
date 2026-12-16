@@ -123,3 +123,23 @@ def test_reopened_dataset_links_only_matching_geometry_in_dataset_order(desktop,
     assert scene.geometry["x"].to_pylist() == pytest.approx([.01, 0, .01])
     assert scene.table is initial
     assert scene.table.column_names == ["point_id", column]
+
+
+def test_desktop_removes_selected_scene_without_deleting_source(desktop, tmp_path):
+    source = _source(tmp_path)
+    other = tmp_path / "other.ply"
+    other.write_bytes(source.read_bytes())
+    desktop.open_paths([source, other])
+    await_state(lambda: desktop._job is None)
+    assert desktop.current_scene().path == source
+    desktop.remove_scene_button.click()
+    assert [scene.path for scene in desktop.scenes] == [other]
+    assert desktop.library.count() == 1
+    assert desktop.current_scene().path == other
+    assert source.is_file()
+    desktop.remove_scene_button.click()
+    assert desktop.library.count() == 0
+    assert desktop.current_scene() is None
+    assert desktop.scene_summary.text() == "Open a point cloud to begin."
+    assert not desktop.remove_scene_button.isEnabled()
+    assert other.is_file()

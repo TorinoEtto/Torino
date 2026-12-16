@@ -6,7 +6,7 @@ from pathlib import Path
 from threading import Event
 
 import pyarrow as pa
-from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, QUrl, Signal, Slot
+from PySide6.QtCore import QObject, QRunnable, QSignalBlocker, Qt, QThreadPool, QUrl, Signal, Slot
 from PySide6.QtGui import QAction, QDesktopServices, QKeySequence
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout,
@@ -229,6 +229,9 @@ class MainWindow(QMainWindow):
         self.library = QListWidget()
         self.library.setAccessibleName("Scenes")
         self.library.currentRowChanged.connect(self._scene_changed)
+        self.remove_scene_button = QPushButton("Remove selected scene")
+        self.remove_scene_button.setToolTip("Remove the scene from this session and keep its files.")
+        self.remove_scene_button.clicked.connect(self.remove_selected_scene)
         self.label_field = QComboBox()
         self.label_field.setAccessibleName("Scene label field")
         self.label_field.currentIndexChanged.connect(self._label_changed)
@@ -258,6 +261,7 @@ class MainWindow(QMainWindow):
         left.setContentsMargins(12, 12, 12, 12)
         left.addWidget(QLabel("Scenes"))
         left.addWidget(self.library, 2)
+        left.addWidget(self.remove_scene_button)
         left.addWidget(self.scene_summary)
         form = QFormLayout()
         form.addRow("Label field", self.label_field)
@@ -324,11 +328,23 @@ class MainWindow(QMainWindow):
         index = self.library.currentRow()
         return self.scenes[index] if 0 <= index < len(self.scenes) else None
 
+    def remove_selected_scene(self):
+        index = self.library.currentRow()
+        if self._job is not None or not 0 <= index < len(self.scenes):
+            return
+        scene = self.scenes.pop(index)
+        with QSignalBlocker(self.library):
+            self.library.takeItem(index)
+            self.library.setCurrentRow(min(index, len(self.scenes) - 1))
+        self._scene_changed(self.library.currentRow())
+        self.statusBar().showMessage(f"Removed {scene.display_name} from this session.")
+
     def _refresh_actions(self):
         scene = self.current_scene()
         available = self._job is None
         active = available and scene is not None
         self.library.setEnabled(available)
+        self.remove_scene_button.setEnabled(active)
         self.open_action.setEnabled(available)
         self.label_field.setEnabled(active)
         for widget in (self.radii, self.knn, self.unit, self.offset, self.local_features):
@@ -371,6 +387,8 @@ class MainWindow(QMainWindow):
             if scene.linked_geometry is not None:
                 summary += "\nSource geometry linked"
             self.scene_summary.setText(summary)
+        else:
+            self.scene_summary.setText("Open a point cloud to begin.")
         if self.with_view:
             if scene is None:
                 self.views.set_scene(None)
