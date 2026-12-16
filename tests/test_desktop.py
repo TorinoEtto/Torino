@@ -7,10 +7,11 @@ import pytest
 
 pytest.importorskip("PySide6")
 from PySide6.QtCore import QEventLoop, QTimer
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QMessageBox
 
+from torino_features import Neighborhood, apply_recipe, compute_features, create_recipe, import_cloud
 from torino_features.desktop_window import MainWindow
-from torino_features.store import read_metadata
+from torino_features.store import read_metadata, save_scene
 
 
 @pytest.fixture
@@ -87,3 +88,38 @@ def test_desktop_cancels_worker_without_replacing_cache(desktop, tmp_path, monke
     assert scene.table is original
     assert desktop.statusBar().currentMessage() == "Cancelled"
     assert desktop.compute_button.isEnabled()
+
+
+def test_reopened_dataset_links_only_matching_geometry_in_dataset_order(desktop, tmp_path, monkeypatch):
+    source = _source(tmp_path)
+    original = import_cloud(source)
+    column = "planarity__radius_0p02_coord"
+    cached = compute_features(original, [Neighborhood("radius", ".02")], ["planarity"])
+    dataset = apply_recipe(cached, create_recipe(cached, [column])).take([1, 0, 3])
+    path = tmp_path / "dataset.parquet"
+    save_scene(dataset, path)
+    desktop.open_paths([path])
+    await_state(lambda: desktop._job is None)
+    scene = desktop.current_scene()
+    initial = scene.table
+    assert desktop.library.currentItem().text() == "dataset.parquet"
+    assert scene.geometry is None
+    assert desktop.link_action.isEnabled()
+    assert not desktop.compute_button.isEnabled()
+
+    unrelated = tmp_path / "another.ply"
+    unrelated.write_bytes(source.read_bytes().replace(b".01 .01 0 2", b".01 .01 1 2"))
+    errors = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda _parent, _title, message: errors.append(message))
+    desktop.link_geometry(unrelated)
+    await_state(lambda: desktop._job is None)
+    assert errors == ["The supplied geometry does not match the dataset's source scene."]
+    assert scene.geometry is None
+
+    desktop.link_geometry(source)
+    await_state(lambda: desktop._job is None)
+    assert desktop.scene_summary.text().endswith("Source geometry linked")
+    assert scene.geometry["point_id"].to_pylist() == [1, 0, 3]
+    assert scene.geometry["x"].to_pylist() == pytest.approx([.01, 0, .01])
+    assert scene.table is initial
+    assert scene.table.column_names == ["point_id", column]

@@ -11,6 +11,10 @@ from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication
 
 from torino_features.desktop_window import MainWindow
+from torino_features.recipe import apply_recipe, create_recipe
+from torino_features.store import save_scene
+
+VIEW_FEATURES = ("planarity__radius_0p02_m", "planarity__radius_0p03_m")
 
 
 def _fixture(path):
@@ -34,7 +38,7 @@ class SmokeWindow(MainWindow):
         QApplication.exit(1)
 
 
-def _exercise(scene, capture):
+def _exercise(scene, capture, dataset_path):
     app = QApplication([])
     app.setStyle("Fusion")
     window = SmokeWindow()
@@ -57,7 +61,7 @@ def _exercise(scene, capture):
                 window.compute_button.click()
             elif state == "computing":
                 views = window.views
-                for index, name in enumerate(("planarity__radius_0p02_m", "planarity__radius_0p03_m")):
+                for index, name in enumerate(VIEW_FEATURES):
                     selector = views.selectors[index]
                     assert selector.findText(name) >= 0
                     selector.setCurrentText(name)
@@ -74,6 +78,30 @@ def _exercise(scene, capture):
                     views.save_snapshot(capture / "linked-views.png")
                     assert window.screen().grabWindow(window.winId()).save(str(capture / "desktop.png"))
                 print("Opened a point cloud, computed two feature scales and rendered both with a shared camera.")
+                table = window.current_scene().table
+                save_scene(apply_recipe(table, create_recipe(table, VIEW_FEATURES)), dataset_path)
+                state = "reopened"
+                window.open_paths([dataset_path])
+            elif state == "reopened":
+                window.library.setCurrentRow(1)
+                assert window.current_scene().geometry is None
+                assert window.views.canvas.currentIndex() == 0
+                assert window.link_action.isEnabled()
+                state = "linked"
+                window.link_geometry(scene)
+            elif state == "linked":
+                dataset = window.current_scene()
+                assert dataset.table.column_names == ["point_id", *VIEW_FEATURES]
+                assert dataset.geometry is not None
+                assert window.views.canvas.currentIndex() == 1
+                for selector, name in zip(window.views.selectors, VIEW_FEATURES):
+                    assert selector.findText(name) >= 0
+                    selector.setCurrentText(name)
+                image = window.views.plotter.screenshot(return_img=True)
+                assert image.ndim == 3 and np.ptp(image) > 40 and image.std() > 5
+                if capture:
+                    window.views.save_snapshot(capture / "parquet-linked-views.png")
+                print("Reopened a Parquet dataset without XYZ and rendered its saved features using verified source geometry.")
                 timer.stop()
                 window.close()
                 app.exit(0)
@@ -103,7 +131,7 @@ def main():
         if scene is None:
             scene = Path(directory) / "smoke.las"
             _fixture(scene)
-        return _exercise(scene, args.capture)
+        return _exercise(scene, args.capture, Path(directory) / "dataset.parquet")
 
 
 if __name__ == "__main__":

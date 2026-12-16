@@ -107,20 +107,20 @@ class LinkedViews(QWidget):
         for widget in (*self.selectors, self.reset):
             widget.setEnabled(active)
 
-    def set_scene(self, table, dataset=None, label_field=None, *, reset_camera=True):
+    def set_scene(self, table, dataset=None, label_field=None, *, geometry=None, reset_camera=True):
         self.table, self.dataset, self.label_field = table, dataset, label_field
         self._cache.clear()
         if table is None:
             self.detail.clear()
             self._set_active(False)
             return
-        if not all(name in table.column_names for name in ("x", "y", "z")):
-            self.message.setText("This dataset excludes coordinates. Open its original point cloud for 3D views.")
+        if geometry is None:
+            self.message.setText("Use Link source geometry to view this dataset with its original point cloud.")
             self.detail.clear()
             self._set_active(False)
             return
         self.sample = _sample(table.num_rows)
-        xyz = np.column_stack([table[axis].take(self.sample).to_numpy() for axis in ("x", "y", "z")])
+        xyz = np.column_stack([geometry[axis].take(self.sample).to_numpy() for axis in ("x", "y", "z")])
         self.origin = xyz[0]
         self.points = xyz - self.origin
         options = [("Geometry", "geometry", None)]

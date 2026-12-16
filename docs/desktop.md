@@ -62,8 +62,12 @@ finish their current operation before returning. An interrupted calculation
 leaves the previous table available.
 
 A Parquet training export that excludes XYZ still opens for dataset checks.
-Open the original scene with its coordinates to use the 3D views, or use the
-source-geometry option in the CLI for an interoperable export.
+To view its saved feature values, select the Parquet scene, click
+**Link source geometry**, and choose the original point cloud or a source
+Parquet cache containing XYZ. Torino verifies the source fingerprint and point
+IDs before displaying the saved features and labels. The link applies to the
+current session. It also supplies coordinates for point-cloud export while
+leaving the Parquet model columns unchanged.
 
 The CLI calls the same JSON file a dataset recipe. Existing JSON files can be
 opened directly by **Apply dataset specification**.

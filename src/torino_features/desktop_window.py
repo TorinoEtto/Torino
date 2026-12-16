@@ -17,13 +17,13 @@ from PySide6.QtWidgets import (
 
 from .cloud_export import export_cloud
 from .compute import FEATURES, Neighborhood, compute_features
-from .conformity import check_conformity
+from .conformity import check_conformity, matching_geometry
 from .derived import OPERATIONS, derive_feature
 from .io import import_cloud
-from .recipe import apply_recipe, create_recipe, load_recipe, save_recipe
+from .recipe import COORDINATES, apply_recipe, create_recipe, load_recipe, save_recipe
 from .report import write_report
 from .statistics import analyze
-from .store import load_scene, read_metadata, save_scene
+from .store import load_scene, read_metadata, save_scene, write_metadata
 
 SCENE_FILTER = "Point clouds (*.las *.laz *.ply *.e57 *.parquet);;All files (*)"
 FEATURE_DEFAULTS = ("planarity", "surface_variation", "number_of_neighbors")
@@ -60,6 +60,7 @@ class Scene:
     table: pa.Table
     label_field: str | None
     dataset: pa.Table | None = None
+    linked_geometry: pa.Table | None = None
 
     @classmethod
     def from_table(cls, path, table):
@@ -70,6 +71,18 @@ class Scene:
     @property
     def name(self):
         return read_metadata(self.table)["source_name"]
+
+    @property
+    def display_name(self):
+        return self.path.name if self.dataset is self.table else self.name
+
+    @property
+    def geometry(self):
+        if self.linked_geometry is not None:
+            return self.linked_geometry
+        if all(axis in self.table.column_names for axis in COORDINATES):
+            return self.table
+        return None
 
 
 class JobSignals(QObject):
@@ -283,6 +296,7 @@ class MainWindow(QMainWindow):
         self.export_action = self._action(toolbar, "Export", self._export)
         toolbar.addSeparator()
         self.analyze_action = self._action(toolbar, "Analyze scenes", self._analyze)
+        self.link_action = self._action(toolbar, "Link source geometry", self._choose_geometry)
         self.snapshot_action = self._action(toolbar, "Save view", self._save_view)
 
         self.progress = QProgressBar()
@@ -329,7 +343,9 @@ class MainWindow(QMainWindow):
         self.analyze_action.setEnabled(active and (has_features or scene.dataset is not None))
         self.check_action.setEnabled(active and scene.dataset is not None)
         self.export_action.setEnabled(active and (has_features or scene.dataset is not None))
-        self.snapshot_action.setEnabled(active and self.with_view and "x" in scene.table.column_names)
+        self.link_action.setEnabled(active and scene.dataset is scene.table
+                                    and not all(axis in scene.table.column_names for axis in COORDINATES))
+        self.snapshot_action.setEnabled(active and self.with_view and scene.geometry is not None)
 
     def _scene_changed(self, _index):
         scene = self.current_scene()
@@ -350,12 +366,17 @@ class MainWindow(QMainWindow):
             name = read_metadata(scene.table)["source_name"]
             count = len(_features(scene.table))
             summary = f"{name}\n{scene.table.num_rows:,} points · {count} cached features"
-            self.scene_summary.setText(summary + (" · Specification applied" if scene.dataset is not None else ""))
+            if scene.dataset is not None:
+                summary += " · Specification applied"
+            if scene.linked_geometry is not None:
+                summary += "\nSource geometry linked"
+            self.scene_summary.setText(summary)
         if self.with_view:
             if scene is None:
                 self.views.set_scene(None)
             else:
-                self.views.set_scene(scene.table, scene.dataset, scene.label_field, reset_camera=reset_camera)
+                self.views.set_scene(scene.table, scene.dataset, scene.label_field,
+                                     geometry=scene.geometry, reset_camera=reset_camera)
         self._refresh_actions()
 
     def _label_changed(self, _index):
@@ -363,6 +384,34 @@ class MainWindow(QMainWindow):
         if scene is not None:
             scene.label_field = self.label_field.currentData()
             self._refresh_scene(reset_camera=False)
+
+    def _choose_geometry(self):
+        scene = self.current_scene()
+        path, _ = QFileDialog.getOpenFileName(self, "Link original point cloud", str(scene.path.parent), SCENE_FILTER)
+        if path:
+            self.link_geometry(path)
+
+    def link_geometry(self, path):
+        """Associate verified coordinates with the selected dataset for the current session."""
+        scene = self.current_scene()
+        if scene is None or not self.link_action.isEnabled():
+            return
+
+        def verify(_progress, cancelled):
+            source = _load(Path(path))
+            if not all(axis in source.column_names for axis in COORDINATES):
+                raise ValueError("Choose the original point cloud or a source cache with X, Y and Z.")
+            _cancel_point(cancelled)
+            xyz = matching_geometry(scene.table, source)
+            columns = {"point_id": scene.table["point_id"], **dict(zip(COORDINATES, xyz.T))}
+            _cancel_point(cancelled)
+            return write_metadata(pa.table(columns), read_metadata(source))
+
+        def linked(geometry):
+            scene.linked_geometry = geometry
+            self._refresh_scene(reset_camera=True)
+
+        self._start("Verifying source geometry…", verify, linked)
 
     def _start(self, message, operation, completed=None):
         if self._job is not None:
@@ -448,7 +497,7 @@ class MainWindow(QMainWindow):
         def loaded(scenes):
             for scene in scenes:
                 self.scenes.append(scene)
-                self.library.addItem(scene.name)
+                self.library.addItem(scene.display_name)
             self.library.setCurrentRow(len(self.scenes) - len(scenes))
 
         self._start("Opening scenes…", load, loaded)
@@ -582,7 +631,7 @@ class MainWindow(QMainWindow):
         candidates = [other for other in self.scenes if other is not scene and other.dataset is not None]
         against = None
         if candidates:
-            labels = ["Specification only", *[f"{i}. {other.name}" for i, other in enumerate(candidates, 1)]]
+            labels = ["Specification only", *[f"{i}. {other.display_name}" for i, other in enumerate(candidates, 1)]]
             mode, accepted = QInputDialog.getItem(self, "Check dataset", "Compare against", labels, editable=False)
             if not accepted:
                 return
@@ -601,8 +650,8 @@ class MainWindow(QMainWindow):
 
         self._start("Checking conformity…", lambda _progress, _cancelled: check_conformity(
             scene.dataset, against=against.dataset if against is not None else None,
-            left_geometry=scene.table if "x" in scene.table.column_names else None,
-            right_geometry=against.table if against is not None and "x" in against.table.column_names else None,
+            left_geometry=scene.geometry,
+            right_geometry=against.geometry if against is not None else None,
         ), present)
 
     def _analyze(self):
@@ -692,7 +741,7 @@ class MainWindow(QMainWindow):
         if output is None:
             return
         table = scene.dataset if scene.dataset is not None else scene.table
-        geometry = scene.table if all(name in scene.table.column_names for name in ("x", "y", "z")) else None
+        geometry = scene.geometry
 
         def export(_progress, cancelled):
             _cancel_point(cancelled)
