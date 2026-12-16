@@ -1,0 +1,36 @@
+{
+  "platform": "Linux-6.18.64-x86_64-with-glibc2.41",
+  "python": "3.12.14",
+  "numpy": "2.5.5",
+  "scipy": "1.18.1",
+  "points": 3000000,
+  "fixture_seed": 117,
+  "nominal_spacing_m": 0.01,
+  "columns": [
+    "number_of_neighbors__radius_0p018_m",
+    "planarity__radius_0p018_m",
+    "surface_variation__radius_0p018_m",
+    "number_of_neighbors__knn_12",
+    "planarity__knn_12",
+    "surface_variation__knn_12"
+  ],
+  "valid_values": {
+    "number_of_neighbors__radius_0p018_m": 3000000,
+    "planarity__radius_0p018_m": 3000000,
+    "surface_variation__radius_0p018_m": 3000000,
+    "number_of_neighbors__knn_12": 3000000,
+    "planarity__knn_12": 3000000,
+    "surface_variation__knn_12": 3000000
+  },
+  "elapsed_seconds": {
+    "generate_las": 0.303,
+    "import_las": 0.353,
+    "compute": 144.207,
+    "write_cache": 1.218,
+    "read_cache_and_export": 1.488
+  },
+  "peak_process_rss_mib": 1091.01953125,
+  "cache_bytes": 128319590,
+  "export_bytes": 128297657,
+  "unchanged_cache_reused": true
+}

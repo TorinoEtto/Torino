@@ -1,0 +1,293 @@
+"""Define and reproduce the ordered model columns of a dataset."""
+
+import json
+from pathlib import Path
+
+import numpy as np
+import pyarrow as pa
+import pyarrow.compute as pc
+from scipy.spatial import cKDTree
+
+from .compute import Neighborhood, compute_requests, describe_request
+from .derived import derive_feature
+from .store import read_metadata, save_json, write_metadata
+
+COORDINATES = ("x", "y", "z")
+SCHEMA_VERSION = 1
+SAMPLE_SIZE = 8192
+SAMPLE_SEED = 0
+
+
+def _scalar_token(value):
+    if type(value) not in (str, int, float, bool) or (
+        type(value) is float and not np.isfinite(value)
+    ):
+        raise ValueError("Label values must be finite JSON scalars or strings.")
+    return json.dumps(value, ensure_ascii=False, allow_nan=False)
+
+
+def _mapping(spec):
+    if not isinstance(spec, dict) or not isinstance(spec.get("field"), str) or not spec["field"]:
+        raise ValueError("A label mapping requires a nonempty field name.")
+    entries = spec.get("mapping")
+    if not isinstance(entries, list) or not entries:
+        raise ValueError("A label mapping requires an array of value/class entries.")
+    mapping = {}
+    for entry in entries:
+        if not isinstance(entry, dict) or not {"value", "class"} <= entry.keys():
+            raise ValueError("Each mapping entry requires a raw value and a canonical class.")
+        token = _scalar_token(entry["value"])
+        label = entry["class"]
+        if label is not None and (not isinstance(label, str) or not label.strip()):
+            raise ValueError("Each class must be a nonempty string or null (ignored).")
+        if token in mapping:
+            raise ValueError(f"Duplicate raw label in mapping: {token}.")
+        mapping[token] = label
+    return mapping
+
+
+def _label_classes(labels):
+    if labels is None:
+        return set()
+    default = _mapping(labels)
+    scenes = labels.get("scenes", {})
+    if not isinstance(scenes, dict):
+        raise ValueError("The scene label overrides must be an object keyed by scene ID or filename.")
+    mappings = [default, *(_mapping(spec) for spec in scenes.values())]
+    classes = {name for name in mappings[0].values() if name is not None}
+    if not classes:
+        raise ValueError("Define at least one class in the default label map.")
+    for mapping in mappings[1:]:
+        unknown = set(mapping.values()) - classes - {None}
+        if unknown:
+            raise ValueError(f"Scene mappings contain undeclared classes: {', '.join(sorted(unknown))}.")
+    return classes
+
+
+def _field(table, name):
+    if name in table.column_names:
+        return name
+    candidate = f"attr__{name}"
+    if candidate in table.column_names:
+        return candidate
+    raise ValueError(f"Missing field {name!r}.")
+
+
+def _values(column):
+    return column.to_numpy().astype(np.float64, copy=False)
+
+
+def _column_type(table, name):
+    dtype = table.schema.field(name).type
+    if str(dtype) not in (
+        "int8", "int16", "int32", "int64", "uint8", "uint16", "uint32", "uint64",
+        "float", "double", "bool",
+    ):
+        raise ValueError(f"Model column {name!r} must be a numeric scalar.")
+    return str(dtype)
+
+
+def _feature_request(definition):
+    support = definition["parameters"].get("plane_support") if definition["feature"] == "offset" else None
+    return (
+        definition["feature"], Neighborhood(**definition["neighborhood"]),
+        Neighborhood(**support) if support else None,
+    )
+
+
+def validate_recipe(recipe):
+    if not isinstance(recipe, dict) or recipe.get("recipe_version") != SCHEMA_VERSION:
+        raise ValueError("Unsupported dataset recipe version.")
+    columns = recipe["columns"]
+    if not isinstance(columns, list) or not all(
+        isinstance(entry, dict) and isinstance(entry.get("name"), str)
+        and isinstance(entry.get("type"), str) for entry in columns
+    ):
+        raise ValueError("Recipe columns must be an ordered list of names and types.")
+    names = [entry["name"] for entry in columns]
+    if not names or len(set(names)) != len(names) or set(names) & {"point_id", "label"}:
+        raise ValueError("Recipe model columns must have unique, non-reserved names.")
+    features = recipe["features"]
+    if not isinstance(features, dict) or not features or not set(features) <= set(names):
+        raise ValueError("The recipe must define the selected feature columns.")
+    _label_classes(recipe["labels"])
+    for column in columns:
+        name = column["name"]
+        if name not in features and name not in COORDINATES and not name.startswith("attr__"):
+            raise ValueError(f"Column {name!r} is neither a feature, a coordinate nor a source attribute.")
+        pa.type_for_alias(column["type"])
+        parameters = column.get("standardization")
+        if parameters is not None and (
+            name not in features or column["type"] != "double"
+            or not np.isfinite(parameters["mean"]) or not np.isfinite(parameters["scale"])
+            or parameters["scale"] <= 0
+        ):
+            raise ValueError(f"Invalid standardization for {name!r}.")
+    return recipe
+
+
+def load_recipe(path):
+    return validate_recipe(json.loads(Path(path).read_text(encoding="utf-8")))
+
+
+def save_recipe(recipe, path):
+    save_json(validate_recipe(recipe), path)
+
+
+def create_recipe(table, features, *, attributes=(), coordinates=False, labels=None, standardize=False):
+    """Build a recipe from cached training features, optionally fitting standardization."""
+    metadata = read_metadata(table)
+    if "dataset" in metadata:
+        raise ValueError("Create a recipe from a computed scene before applying transformations.")
+    features = list(features)
+    if not features or len(set(features)) != len(features):
+        raise ValueError("Choose distinct cached features for the recipe.")
+    missing = set(features) - metadata["features"].keys()
+    if missing:
+        raise ValueError(f"Compute these features before creating the recipe: {', '.join(sorted(missing))}.")
+    attributes = [_field(table, name) for name in attributes]
+    if any(not name.startswith("attr__") for name in attributes):
+        raise ValueError("Choose source attributes separately from features and coordinates.")
+    names = [*features, *(COORDINATES if coordinates else ()), *attributes]
+    columns = [{"name": name, "type": _column_type(table, name)} for name in names]
+    if standardize:
+        for column in columns[:len(features)]:
+            name = column["name"]
+            values = _values(table[name])
+            values = values[np.isfinite(values)]
+            if not len(values):
+                raise ValueError(f"Cannot fit standardization for {name!r}: no valid values.")
+            column["type"] = "double"
+            column["standardization"] = {"mean": float(values.mean()), "scale": float(values.std()) or 1.0}
+
+    definitions = {name: metadata["features"][name] for name in features}
+    units = {metadata.get("coordinate_unit")}
+    for definition in definitions.values():
+        units.add(definition["neighborhood"]["unit"])
+        units.add(definition["parameters"].get("plane_support", {}).get("unit"))
+    units.discard(None)
+    if len(units) > 1:
+        raise ValueError("The selected features declare conflicting coordinate units.")
+    recipe = validate_recipe({
+        "recipe_version": SCHEMA_VERSION,
+        "columns": columns,
+        "features": definitions,
+        "coordinate_unit": next(iter(units), None),
+        "labels": labels,
+    })
+    if labels is not None:
+        _encode_labels(table, labels, metadata)
+    return recipe
+
+
+def _encode_labels(table, labels, metadata):
+    spec = labels.get("scenes", {}).get(metadata["scene_id"])
+    if spec is None:
+        spec = labels.get("scenes", {}).get(metadata["source_name"], labels)
+    field = _field(table, spec["field"])
+    mapping = _mapping(spec)
+    encoded_chunks, unknown = [], set()
+    for chunk in table[field].dictionary_encode().chunks:
+        tokens = [_scalar_token(value) for value in chunk.dictionary.to_pylist()]
+        unknown.update(set(tokens) - mapping.keys())
+        vocabulary = pa.array([mapping.get(token) for token in tokens], type=pa.string())
+        encoded_chunks.append(pc.take(vocabulary, chunk.indices))
+    if unknown:
+        raise ValueError(f"Unmapped labels in {field!r}: {', '.join(sorted(unknown)[:10])}.")
+    return pa.chunked_array(encoded_chunks, type=pa.string()), field
+
+
+def positions(table):
+    return np.column_stack([table[name].to_numpy() for name in COORDINATES])
+
+
+def sample_indices(size):
+    if size <= SAMPLE_SIZE:
+        return np.arange(size)
+    return np.sort(np.random.default_rng(SAMPLE_SEED).choice(size, SAMPLE_SIZE, replace=False))
+
+
+def point_spacing(table):
+    if table.num_rows < 2:
+        return None
+    points = positions(table)
+    distances, _ = cKDTree(points).query(points[sample_indices(len(points))], k=2)
+    return float(np.median(distances[:, 1]))
+
+
+def apply_recipe(table, recipe, *, unlabeled=False, progress=None, cancelled=None):
+    """Apply a recipe to a raw or computed scene and return exactly its declared dataset schema."""
+    validate_recipe(recipe)
+    metadata = read_metadata(table)
+    if "dataset" in metadata:
+        raise ValueError("Apply the recipe to a source scene or an untransformed feature cache.")
+    if recipe["coordinate_unit"] and metadata.get("coordinate_unit") and (
+        recipe["coordinate_unit"] != metadata["coordinate_unit"]
+    ):
+        raise ValueError("Scene and recipe coordinate units differ.")
+    definitions = recipe["features"]
+    requests = []
+    pending = dict(definitions)
+    derived = {}
+    for name, definition in definitions.items():
+        if "dependencies" in definition and name not in metadata["features"]:
+            derived[name] = definition
+            del pending[name]
+            for dependency, spec in definition["dependencies"].items():
+                if "dependencies" in spec or pending.get(dependency, spec) != spec:
+                    raise ValueError(f"Inconsistent base feature definition for {dependency!r}.")
+                pending[dependency] = spec
+    for expected_name, expected_definition in pending.items():
+        cached = metadata["features"].get(expected_name)
+        if cached is not None:
+            if cached != expected_definition or expected_name not in table.column_names:
+                raise ValueError(f"Cached definition differs from the recipe for {expected_name!r}.")
+            continue
+        request = _feature_request(expected_definition)
+        actual_name, actual_definition, _ = describe_request(*request, metadata.get("coordinate_unit"))
+        if (actual_name, actual_definition) != (expected_name, expected_definition):
+            raise ValueError(f"Installed engine or scale differs from the recipe for {expected_name!r}.")
+        requests.append(request)
+    if requests:
+        table = compute_requests(table, requests, progress=progress, cancelled=cancelled)
+    for name, definition in derived.items():
+        parameters = definition["parameters"]
+        table = derive_feature(
+            table, parameters["operation"], parameters["source_columns"],
+            progress=progress, cancelled=cancelled,
+        )
+        if read_metadata(table)["features"].get(name) != definition:
+            raise ValueError(f"Computed derived feature does not match recipe for {name!r}.")
+    output = {"point_id": table["point_id"]}
+    for column in recipe["columns"]:
+        name = column["name"]
+        if name not in table.column_names:
+            raise ValueError(f"Missing model column {name!r}.")
+        array = table[name]
+        standard = column.get("standardization")
+        if standard is not None:
+            _column_type(table, name)
+            values = (_values(array) - standard["mean"]) / standard["scale"]
+            array = pa.array(values, mask=~np.isfinite(values))
+        elif str(array.type) != column["type"]:
+            raise ValueError(f"Model column {name!r} has type {array.type}, expected {column['type']}.")
+        output[name] = array
+    field = None
+    label_mode = "none"
+    if recipe["labels"] is not None:
+        if unlabeled:
+            output["label"] = pa.nulls(table.num_rows, type=pa.string())
+            label_mode = "unlabeled"
+        else:
+            output["label"], field = _encode_labels(table, recipe["labels"], metadata)
+            label_mode = "labeled"
+    if cancelled is not None and cancelled():
+        raise InterruptedError("Recipe application cancelled.")
+    metadata["features"] = definitions
+    metadata["coordinate_unit"] = recipe["coordinate_unit"] or metadata.get("coordinate_unit")
+    metadata["dataset"] = {
+        "recipe": recipe, "label_mode": label_mode, "source_label_field": field,
+        "median_point_spacing": point_spacing(table), "spacing_sample_size": min(table.num_rows, SAMPLE_SIZE),
+        "sample_seed": SAMPLE_SEED,
+    }
+    return write_metadata(pa.table(output), metadata)

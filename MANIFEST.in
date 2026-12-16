@@ -1,0 +1,3 @@
+recursive-include docs *.md *.csv *.json
+recursive-include scripts *.py
+include CITATION.cff

@@ -1,0 +1,319 @@
+"""Descriptive and class-separability statistics for one or more scenes."""
+
+from dataclasses import dataclass
+from itertools import combinations
+import warnings
+
+import numpy as np
+import pyarrow as pa
+from scipy.stats import ConstantInputWarning, mannwhitneyu, spearmanr
+
+from .store import read_metadata
+
+DEFAULT_SAMPLE_SIZE = 20000
+IDENTITIES = {
+    ("anisotropy", "sphericity"): "anisotropy = 1 - sphericity",
+    ("anisotropy", "planarity", "linearity"): "anisotropy = planarity + linearity",
+    ("pca1", "pca2", "surface_variation"): "pca1 + pca2 + surface_variation = 1",
+}
+
+
+@dataclass
+class Analysis:
+    settings: dict
+    features: list
+    tables: dict
+
+
+def _labels(table, field):
+    if field is None and "label" not in table.column_names:
+        return np.full(table.num_rows, None, dtype=object)
+    field = field or "label"
+    if field not in table.column_names and f"attr__{field}" in table.column_names:
+        field = f"attr__{field}"
+    if field not in table.column_names:
+        raise ValueError(f"Label field {field!r} is missing. Use unlabeled mode for unlabelled scenes.")
+    dtype = table[field].type
+    if not any(test(dtype) for test in (
+        pa.types.is_string, pa.types.is_large_string, pa.types.is_integer,
+        pa.types.is_floating, pa.types.is_boolean, pa.types.is_null,
+    )):
+        raise ValueError(f"Label field {field!r} must contain scalar categorical values.")
+    return np.asarray([
+        str(value) if value is not None and not (
+            isinstance(value, float) and not np.isfinite(value)
+        ) else None for value in table[field].to_pylist()
+    ], dtype=object)
+
+
+def _sample(labels, limit, rng):
+    n = len(labels)
+    if n <= limit:
+        return np.arange(n)
+    classes = sorted({label for label in labels if label is not None})
+    strata = [np.flatnonzero(labels == label) for label in [*classes, None]]
+    strata = [indices for indices in strata if len(indices)]
+    if len(strata) > limit:
+        raise ValueError("Increase sample size to retain at least one observation per stratum.")
+    sizes = np.asarray([len(indices) for indices in strata])
+    # Reserve one per stratum, then allocate by largest remainder over remaining rows.
+    remaining = (sizes - 1) * (limit - len(strata)) / (n - len(strata))
+    quotas = np.floor(remaining).astype(int) + 1
+    order = np.argsort(-(remaining - np.floor(remaining)), kind="stable")
+    quotas[order[:limit - quotas.sum()]] += 1
+    return np.sort(np.concatenate([
+        rng.choice(indices, count, replace=False) for indices, count in zip(strata, quotas)
+    ]))
+
+
+def _population(tables, all_labels, columns, limit, seed):
+    labels = np.concatenate(all_labels)
+    sampled = _sample(labels, limit, np.random.default_rng(seed))
+    offsets = np.cumsum([0, *(table.num_rows for table in tables)])
+    parts = []
+    for table, start, end in zip(tables, offsets[:-1], offsets[1:]):
+        selected = sampled[np.searchsorted(sampled, start):np.searchsorted(sampled, end)] - start
+        if not len(selected):
+            continue
+        taken = table.select(columns).take(selected)
+        parts.append(np.column_stack([taken[name].to_numpy().astype("float64") for name in columns]))
+    return np.concatenate(parts), labels[sampled], labels
+
+
+def _summary(values):
+    clean = values[np.isfinite(values)]
+    ordered = np.quantile(clean, [0, .25, .5, .75, 1]).tolist() if len(clean) else [None] * 5
+    low, q1, median, q3, high = ordered
+    return {
+        "sample_n": len(values), "valid_n": len(clean), "missing_n": len(values) - len(clean),
+        "missing_fraction": (len(values) - len(clean)) / len(values) if len(values) else None,
+        "min": low, "q1": q1, "median": median, "q3": q3, "max": high,
+        "iqr": q3 - q1 if q1 is not None else None,
+    }
+
+
+def _contrasts(classes, positive):
+    for a, b in combinations(classes, 2):
+        if b == positive:
+            a, b = b, a
+        yield "pairwise", a, b
+    if len(classes) > 2:
+        for a in ([positive] if positive else classes):
+            yield "one_vs_rest", a, None
+
+
+def _separability(a, b):
+    a, b = a[np.isfinite(a)], b[np.isfinite(b)]
+    row = {
+        "positive_valid_n": len(a), "negative_valid_n": len(b), "auc": None,
+        "oriented_auc": None, "direction": None, "cliffs_delta": None,
+        "p_value": None,
+    }
+    if min(len(a), len(b)) >= 2:
+        test = mannwhitneyu(a, b, alternative="two-sided", method="asymptotic")
+        auc = float(test.statistic / (len(a) * len(b)))
+        row.update(
+            auc=auc, oriented_auc=max(auc, 1 - auc), cliffs_delta=2 * auc - 1,
+            direction="higher_is_positive" if auc > .5 else "lower_is_positive" if auc < .5 else "tie",
+            p_value=float(test.pvalue),
+        )
+    return row
+
+
+def _adjust(rows):
+    ordered = sorted((row for row in rows if row["p_value"] is not None), key=lambda row: row["p_value"])
+    previous = 1.0
+    for rank in range(len(ordered), 0, -1):
+        row = ordered[rank - 1]
+        previous = min(previous, row["p_value"] * len(ordered) / rank)
+        row["q_value"] = previous
+
+
+def _correlation(left, right):
+    finite = np.isfinite(left) & np.isfinite(right)
+    a, b = left[finite], right[finite]
+    if len(a) < 3 or np.ptp(a) <= 0 or np.ptp(b) <= 0:
+        return len(a), None
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", ConstantInputWarning)
+        return len(a), float(spearmanr(a, b).statistic)
+
+
+def _redundancy(columns, edges, threshold):
+    groups = {name: {name} for name in columns}
+    for row in edges:
+        if row["rho"] is not None and abs(row["rho"]) >= threshold:
+            together = groups[row["left"]] | groups[row["right"]]
+            for name in together:
+                groups[name] = together
+    unique = sorted({tuple(sorted(group)) for group in groups.values() if len(group) > 1})
+    return [{"group": i, "column": name} for i, group in enumerate(unique, 1) for name in group]
+
+
+def _rank(rows, feature_info):
+    grouped = {}
+    for row in rows:
+        key = (row["kind"], row["positive"], row["negative"], row["column"])
+        grouped.setdefault(key, []).append(row)
+    result = []
+    for (kind, positive, negative, name), entries in grouped.items():
+        scene_aucs = [
+            row["oriented_auc"] for row in entries if row["scope"] == "scene" and row["oriented_auc"] is not None
+        ]
+        scene_directions = [
+            row["direction"] for row in entries if row["scope"] == "scene" and row["direction"] is not None
+        ]
+        pool = next(row for row in entries if row["scope"] == "pooled")
+        quantiles = np.quantile(scene_aucs, [.25, .5, .75]).tolist() if scene_aucs else [None] * 3
+        result.append({
+            "kind": kind, "positive": positive, "negative": negative,
+            "column": name, "feature": feature_info[name]["feature"],
+            "scene_auc_median": quantiles[1],
+            "scene_auc_iqr": quantiles[2] - quantiles[0] if scene_aucs else None,
+            "scenes_valid": len(scene_aucs), "scenes_total": len(entries) - 1,
+            "scenes_positive_high": scene_directions.count("higher_is_positive"),
+            "scenes_positive_low": scene_directions.count("lower_is_positive"),
+            "pooled_auc": pool["oriented_auc"], "pooled_direction": pool["direction"],
+        })
+    result.sort(key=lambda row: (
+        row["kind"], row["positive"], row["negative"] or "",
+        row["scene_auc_median"] is None, -(row["scene_auc_median"] or 0),
+        -row["scenes_valid"], -(row["pooled_auc"] or 0), row["column"],
+    ))
+    rank_all, best = {}, set()
+    for row in result:
+        contrast = (row["kind"], row["positive"], row["negative"])
+        valid = row["scene_auc_median"] is not None
+        rank_all[contrast] = rank_all.get(contrast, 0) + int(valid)
+        row["rank"] = rank_all[contrast] if valid else None
+        key = (*contrast, row["feature"])
+        row["best_scale"] = valid and key not in best
+        if valid:
+            best.add(key)
+    return result
+
+
+def _identities(info):
+    by_scale = {}
+    for name, spec in info.items():
+        if spec["standardization"] is None:
+            scale = spec["neighborhood"]
+            key = (scale["kind"], scale["value"], scale["unit"])
+            by_scale.setdefault(key, {})[spec["feature"]] = name
+    for (kind, value, unit), available in by_scale.items():
+        for features, formula in IDENTITIES.items():
+            if all(feature in available for feature in features):
+                yield {
+                    "kind": kind, "value": value, "unit": unit, "identity": formula,
+                    "columns": ", ".join(available[feature] for feature in features),
+                }
+
+
+def analyze(
+    tables, columns=None, *, label_field=None, unlabeled=False, classes=None, ignore=(),
+    positive=None, sample_size=DEFAULT_SAMPLE_SIZE, seed=0, redundancy_threshold=.95,
+    progress=None, cancelled=None,
+):
+    """Analyze the pooled observations and individual scene populations."""
+    tables = list(tables)
+    if not tables or any(not table.num_rows for table in tables):
+        raise ValueError("Analysis requires one or more nonempty scenes.")
+    if sample_size < 2 or seed < 0 or not 0 < redundancy_threshold <= 1:
+        raise ValueError("Use a sample size of at least two, a nonnegative seed and a threshold in (0, 1].")
+    if unlabeled and (label_field or classes or ignore or positive):
+        raise ValueError("Label selection options cannot be used in unlabeled mode.")
+    metadata = [read_metadata(table) for table in tables]
+    ids = [meta["scene_id"] for meta in metadata]
+    if len(set(ids)) != len(ids):
+        raise ValueError("Each input scene can be analyzed only once.")
+    definitions = metadata[0]["features"]
+    names = list(columns) if columns is not None else [name for name in tables[0].column_names if name in definitions]
+    if not names or len(set(names)) != len(names):
+        raise ValueError("Choose distinct feature columns for analysis.")
+    info = {}
+    for name in names:
+        if name not in definitions:
+            raise ValueError(f"{name!r} is not a computed feature.")
+        transforms = []
+        for table, meta in zip(tables, metadata):
+            if name not in table.column_names or meta["features"].get(name) != definitions[name]:
+                raise ValueError(f"Column {name!r} has a missing or different definition in {meta['source_name']}.")
+            spec = meta.get("dataset", {}).get("recipe", {}).get("columns", [])
+            transform = next((entry.get("standardization") for entry in spec if entry["name"] == name), None)
+            transforms.append(transform)
+        if any(value != transforms[0] for value in transforms[1:]):
+            raise ValueError(f"Column {name!r} has different standardization between scenes.")
+        info[name] = {"column": name, **definitions[name], "standardization": transforms[0]}
+    labels = [
+        np.full(table.num_rows, None, dtype=object) if unlabeled else _labels(table, label_field)
+        for table in tables
+    ]
+    available = {value for array in labels for value in array if value is not None}
+    selected = (set(classes) if classes is not None else available) - set(ignore)
+    if selected - available:
+        raise ValueError(f"Selected classes absent from all scenes: {', '.join(sorted(selected - available))}.")
+    if positive is not None and positive not in selected:
+        raise ValueError("The chosen positive class is outside the classes selected for analysis.")
+    filtered = [np.asarray([value if value in selected else None for value in array], dtype=object) for array in labels]
+    selected = sorted(selected)
+    contrasts = list(_contrasts(selected, positive))
+    summary, separation, correlations, redundancy, samples = [], [], [], [], []
+    populations = [("pooled", None, tables, filtered)]
+    populations.extend(("scene", scene_id, [table], [array]) for scene_id, table, array in zip(ids, tables, filtered))
+    for completed, (scope, scene, parts, input_labels) in enumerate(populations, 1):
+        if cancelled is not None and cancelled():
+            raise InterruptedError("Feature analysis cancelled.")
+        values, sampled_labels, full_labels = _population(parts, input_labels, names, sample_size, seed)
+        prefix = {"scope": scope, "scene": scene}
+        valid_labels = np.fromiter((label is not None for label in sampled_labels), dtype=bool)
+        groups = [("all", None, np.ones(len(values), dtype=bool), len(full_labels))]
+        groups += [("class", label, sampled_labels == label, int(np.count_nonzero(full_labels == label))) for label in selected]
+        for group, label, mask, full_count in groups:
+            samples.append({
+                **prefix, "group": group, "class": label, "population_n": full_count,
+                "sample_n": int(mask.sum()),
+            })
+            for index, name in enumerate(names):
+                summary.append({**prefix, "group": group, "class": label, "column": name, **_summary(values[mask, index])})
+        for kind, a, b in contrasts:
+            if cancelled is not None and cancelled():
+                raise InterruptedError("Feature analysis cancelled.")
+            positive_mask = sampled_labels == a
+            negative_mask = sampled_labels == b if b is not None else valid_labels & ~positive_mask
+            family = []
+            for index, name in enumerate(names):
+                family.append({
+                    **prefix, "kind": kind, "positive": a, "negative": b, "column": name, "q_value": None,
+                    **_separability(values[positive_mask, index], values[negative_mask, index]),
+                })
+            _adjust(family)
+            separation.extend(family)
+        edges = []
+        for i, j in combinations(range(len(names)), 2):
+            rows, rho = _correlation(values[:, i], values[:, j])
+            left, right = names[i], names[j]
+            edges.append({
+                **prefix, "left": left, "right": right, "valid_n": rows, "rho": rho,
+                "same_feature": info[left]["feature"] == info[right]["feature"],
+                "same_scale": info[left]["neighborhood"] == info[right]["neighborhood"],
+            })
+        correlations.extend(edges)
+        redundancy.extend({**prefix, **row} for row in _redundancy(names, edges, redundancy_threshold))
+        if progress is not None:
+            progress(completed, len(populations))
+    rankings = _rank(separation, info)
+    return Analysis(
+        settings={
+            "sample_size": sample_size, "seed": seed, "classes": selected, "positive": positive,
+            "ignored_classes": sorted(set(ignore)), "label_field": label_field,
+            "redundancy_threshold": redundancy_threshold,
+            "scenes": [{"id": scene_id, "file": meta["source_name"], "points": table.num_rows}
+                       for scene_id, meta, table in zip(ids, metadata, tables)],
+        },
+        features=list(info.values()),
+        tables={
+            "descriptives": summary, "sample_counts": samples, "separability": separation,
+            "rankings": rankings, "best_scales": [row for row in rankings if row["best_scale"]],
+            "correlations": correlations, "redundancy": redundancy, "identities": list(_identities(info)),
+        },
+    )

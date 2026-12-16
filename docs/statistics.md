@@ -1,0 +1,68 @@
+# Feature analysis and reporting
+
+Use `torino-features analyze` on untransformed feature caches or datasets made
+with the same recipe. The selected columns must have matching feature
+definitions and standardization across scenes.
+
+```sh
+torino-features analyze scene05.parquet scene11.parquet scene16.parquet \
+  --output gravina-report --positive crack --sample-size 20000 --seed 0
+torino-features analyze mini-lille-cache.parquet --label-field class \
+  --ignore-class 0 --output lille-report
+torino-features analyze mini-dijon-cache.parquet --unlabeled --output dijon-report
+```
+
+By default, the command uses the canonical `label` column when present. For
+untransformed caches, `--label-field` identifies the raw label field. Use the
+recipe workflow for scenes with different source labels for the same class.
+Add `--column` for each included feature/scale column and `--class` for each
+class to include when selecting a subset. Excluded and ignored labels are
+omitted from supervised comparisons. Their feature values are still included in
+the all-points descriptives and correlations. If there are no selected labels,
+the command produces distributions and correlations without class separability.
+
+The pooled population and every individual scene are sampled independently.
+Each population uses at most the specified sample size. Sampling is without
+replacement and proportional across class strata with a minimum of one draw per
+observed stratum. The seed and row counts before and after sampling are recorded.
+Statistics are calculated from the sample, with non-finite values counted as
+missing. Each class contrast needs two valid points on each side.
+
+The analysis emits sample counts, median and IQR, missing fractions, AUC,
+Cliff's delta and Mann–Whitney p-values. With more than two classes it runs
+pairwise and one-vs-rest comparisons. With two classes it runs the single
+pairwise comparison. Use `--positive` to orient pairs involving the named
+class and select that class for one-vs-rest analysis. The tables record the
+signed direction of separation, raw AUC and oriented AUC
+`max(AUC, 1 − AUC)`. Cliff's delta is `2 × AUC − 1` for the same comparison.
+Benjamini–Hochberg correction is applied across the selected feature/scale
+columns within each population and class contrast. The rank-test p-values
+are exploratory for spatially correlated observations.
+
+Rankings use the median oriented AUC across scenes, with its IQR, the number
+of valid scenes and the count with each orientation. The pooled AUC is shown
+alongside it. The best-scale table is grouped by base feature and class
+contrast. Spearman correlation uses paired valid observations and flags
+connected groups above the configured absolute threshold, which defaults to
+0.95. Same-scale and same-feature comparisons are marked in the CSV.
+Algebraic identities among selected unstandardized features are listed
+independently of the observed correlations.
+
+Open `report.html` in a browser. Plotly is embedded for offline viewing.
+The HTML includes interactive distributions, a correlation matrix, AUC
+heatmaps and curves with a class-contrast selector, and tables with pooled and
+per-scene results. PNG and SVG figures show the first eligible pooled contrast
+and distribution column when there are multiple choices. The CSV files contain
+all computed tables, and `analysis.json` records settings and feature
+definitions. The API exposes `analyze` and `write_report` with the same options.
+
+## Supplied-data check
+
+The three supplied Gravina LAS scenes (05, 11 and 16) exercised binary crack
+analysis at 0.03 m. On these three scenes, the pooled oriented AUC was 0.928
+for surface variation and sphericity, 0.731 for planarity and 0.605 for
+verticality. MiniLille exercised pairwise and one-vs-rest analysis for
+five observed, selected classes after excluding class 0. The unlabeled
+MiniDijon report exercised distributions, correlations and redundancy. The
+complete Gravina set of 17 scenes is required to reproduce the univariate
+reference AUCs in the project brief.

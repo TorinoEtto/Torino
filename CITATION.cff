@@ -1,0 +1,9 @@
+cff-version: 1.2.0
+message: "If you use Torino Features in your research, please cite this software."
+title: "Torino Features"
+type: software
+authors:
+  - name: "Torino Features contributors"
+version: 0.1.0
+license: MIT
+repository-code: "https://github.com/TorinoEtto/Torino"
