@@ -53,7 +53,7 @@ def test_unlabeled_report_includes_standalone_plotly_and_figures(tmp_path):
     assert len(result.tables["redundancy"]) == 4  # One group of two features in both populations.
     output = tmp_path / "report"
     path = write_report(result, output)
-    html = path.read_text()
+    html = path.read_text(encoding="utf-8")
     assert "Unlabeled analysis" in html and "Plotly.newPlot" in html
     assert "cdn.plot.ly/plotly-" not in html.split("<main>", 1)[0]
     assert (output / "correlation.svg").exists()

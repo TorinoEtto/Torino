@@ -10,7 +10,7 @@ torino-gui sample_data/SanFrancesco_scene11.las
 
 You can also run `python -m torino_features.desktop`. On Linux with an X11
 session, Qt needs the system XCB and OpenGL libraries. On Debian or Ubuntu,
-`libxcb-cursor0`, `libegl1` and `libgl1` cover the additional libraries used
+`libxcb-cursor0`, `libxcb-shape0`, `libegl1` and `libgl1` cover additional libraries used
 during validation. Windows and macOS use the native Qt platform plugins.
 Select a Python build for which the optional desktop libraries provide wheels.
 
