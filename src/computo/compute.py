@@ -1,10 +1,11 @@
 """Reference geometry over spherical and k-nearest neighborhoods."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from concurrent.futures import ProcessPoolExecutor
 from itertools import islice
 import multiprocessing
 import os
+import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from dataclasses import dataclass
@@ -19,16 +20,28 @@ from scipy.spatial import cKDTree
 
 from .feature_groups import GROUPS, feature_group, same_definition
 from .local_features import LOCAL_FEATURES, RAW_RADIOMETRIC_FEATURES, evaluate_local, load_attributes
+from .specification_schema import ENGINE as REFERENCE_ENGINE
 from .store import read_metadata, store_feature_column, write_metadata
 
 ENGINE_VERSION = "1"
-REFERENCE_ENGINE = "torino.scipy_ckdtree"
+
 BLOCK_SIZE = 256
 NEIGHBOR_BUDGET = 250_000
 
 
 @dataclass(frozen=True)
 class Neighborhood:
+    """Define an inclusive radius or a maximum neighbor count.
+
+    Parameters
+    ----------
+    kind : {"radius", "knn"}
+        Neighborhood selection rule. Both include the query by default.
+    value : str or int
+        Positive decimal distance in scene units for radius, or positive k.
+    unit : str, optional
+        Radius unit. Use the scene coordinate unit when omitted.
+    """
     kind: Literal["radius", "knn"]
     value: str | int
     unit: str | None = None
@@ -266,10 +279,46 @@ def _scene_neighborhood(neighborhood, unit):
 
 
 def compute_features(
-    table, neighborhoods, features=None, *, offset_support=None, group=None,
-    storage_dtype="float32", workers=None, progress=None, cancelled=None,
-):
-    """Compute missing columns, fitting offset planes at an optional separate scale."""
+    table: pa.Table, neighborhoods: Iterable[Neighborhood], features: Iterable[str] | None = None, *,
+    offset_support: Neighborhood | None = None, group: str | None = None,
+    storage_dtype: Literal["float32", "float64"] = "float32", workers: int | None = None,
+    progress: Callable[[int, int], None] | None = None, cancelled: Callable[[], bool] | None = None,
+) -> pa.Table:
+    """Compute geometric and radiometric descriptors.
+
+    Parameters
+    ----------
+    table : pyarrow.Table
+        Scene coordinates, point identifiers and optional source attributes.
+    neighborhoods : iterable of Neighborhood
+        Scales in scene units or kNN counts. Raw radiometry is unscaled.
+    features : iterable of str, optional
+        Requested descriptors. A group can supply the feature selection.
+    offset_support : Neighborhood, optional
+        Neighborhood for the unsigned PCA plane offset.
+    group : str, optional
+        Geometric or radiometric group filter.
+    storage_dtype : {"float32", "float64"}
+        Floating-point storage precision. Computations use float64.
+    workers : int, optional
+        Number of CPU workers. Defaults to detected CPUs for larger scenes.
+    progress, cancelled : callable, optional
+        Receive completed and total rows, or return True to cancel.
+
+    Returns
+    -------
+    pyarrow.Table
+        Scene with descriptor columns and their provenance.
+
+    See Also
+    --------
+    Neighborhood
+    derive_feature
+
+    Notes
+    -----
+    Covariance conventions and references are in docs/geometry.md.
+    """
     if group is not None and group not in GROUPS:
         raise ValueError(f"Unknown feature group {group!r}.")
     if features is None:
@@ -409,9 +458,13 @@ def _completed_blocks(inputs, blocks, workers, cancelled):
 
 
 def _worker_count(workers, rows):
+    if workers is not None and (type(workers) is not int or workers < 1):
+        raise ValueError("Workers must be a positive integer.")
+    main = sys.modules.get("__main__")
+    main_path = getattr(main, "__file__", None)
+    if not getattr(main, "__spec__", None) and (main_path is None or not Path(main_path).is_file()):
+        return 1
     if workers is not None:
-        if type(workers) is not int or workers < 1:
-            raise ValueError("Workers must be a positive integer.")
         return min(workers, 61) if os.name == "nt" else workers
     detectable = getattr(os, "process_cpu_count", None)
     if detectable is not None:
@@ -443,7 +496,7 @@ def compute_requests(table, requests, *, storage_dtype="float32", workers=None, 
         cached = metadata["features"].get(name)
         if cached is not None:
             if not same_definition(cached, definition) or name not in table.column_names:
-                raise ValueError(f"Cached definition differs for {name}. Compute from the imported scene.")
+                raise ValueError(f"Stored feature definition differs for {name}. Compute from the imported scene.")
             if storage_dtype != "float64" or definition["dtype"] != "float64" or table[name].type == storage_type:
                 continue
             table = table.drop([name])

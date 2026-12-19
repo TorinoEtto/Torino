@@ -11,8 +11,8 @@ import laspy
 import numpy as np
 import scipy
 
-from torino_features import Neighborhood, compute_features, export_features, import_cloud
-from torino_features.store import load_scene, read_metadata, save_json, save_scene
+from computo import Neighborhood, compute_features, export_features, import_cloud
+from computo.store import load_scene, read_metadata, save_json, save_scene
 
 FEATURES = ("number_of_neighbors", "planarity", "surface_variation")
 SCALES = (Neighborhood("radius", ".018", "m"), Neighborhood("knn", 12))
@@ -63,7 +63,7 @@ def benchmark(count):
         del scene
         selected = [f"{feature}__{scale.suffix}" for scale in SCALES for feature in FEATURES]
         started = perf_counter()
-        cache = path / "cache.parquet"
+        cache = path / "feature-store.parquet"
         save_scene(computed, cache)
         times["write_cache"] = perf_counter() - started
         del computed

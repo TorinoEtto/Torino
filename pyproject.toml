@@ -3,9 +3,10 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "torino-features"
-version = "0.1.0"
-description = "Multi-scale geometry for point clouds"
+name = "computo-features"
+version = "0.3.0"
+description = "Multiscale feature extraction and validation for 3D point-cloud datasets"
+keywords = ["point cloud", "LiDAR", "geometric descriptors", "radiometry", "research software"]
 requires-python = ">=3.11"
 readme = "README.md"
 license = "MIT"
@@ -31,10 +32,10 @@ desktop = [
 ]
 
 [project.scripts]
-torino-features = "torino_features.cli:main"
+computo = "computo.cli:main"
 
 [project.gui-scripts]
-torino-gui = "torino_features.desktop:main"
+computo-gui = "computo.desktop:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

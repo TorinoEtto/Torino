@@ -1,14 +1,14 @@
 # Desktop workflow
 
 Install the Python package and desktop dependencies in the environment you want
-to run, then open a point cloud or a saved Parquet cache.
+to run, then open a point cloud or a saved Parquet feature store.
 
 ```sh
 python -m pip install ".[desktop]"
-torino-gui sample_data/SanFrancesco_scene11.las
+computo-gui sample_data/SanFrancesco_scene11.las
 ```
 
-You can also run `python -m torino_features.desktop`. On Linux with an X11
+You can also run `python -m computo.desktop`. On Linux with an X11
 session, Qt needs the system XCB and OpenGL libraries. On Debian or Ubuntu,
 `libxcb-cursor0`, `libxcb-shape0`, `libegl1` and `libgl1` cover additional libraries used
 during validation. Windows and macOS use the native Qt platform plugins.
@@ -23,7 +23,7 @@ Launch a separate desktop process from the IPython console or from a script.
 import subprocess
 import sys
 
-subprocess.Popen([sys.executable, "-m", "torino_features.desktop"])
+subprocess.Popen([sys.executable, "-m", "computo.desktop"])
 ```
 
 If you want to open a scene immediately, append its path to the command.
@@ -36,7 +36,7 @@ the IDE.
    a scene in the sidebar and confirm its label field if you need class
    displays or raw label statistics. **Remove selected scene** closes the
    selected scene in the current session and preserves its files. Save any
-   computed cache or applied dataset you want to keep before closing it.
+   computed feature store or built dataset you want to keep before closing it.
 2. Enter one or more radii or neighbor counts. Use the radius unit that the
    source coordinates are expressed in. Raw color and intensity features
    such as `red_raw` need no radius or neighbor count and appear once.
@@ -44,37 +44,38 @@ the IDE.
    Select features and click
    **Compute selected features**. To fit offset at a separate scale, select
    the offset feature and enter a support radius or a value such as `k:32`.
-3. Pick one cached feature in each view selector. Pan, rotate or zoom on
+   **Feature storage precision** sets float32 or float64. **Calculation workers**
+   controls the number of CPU workers used for neighborhood computation.
+3. Pick one stored feature in each view selector. Pan, rotate or zoom on
    either side. **Fit views** restores the shared camera. Two scales of the
    same feature use one display range. RGB and mapped or raw labels are
    available when the scene contains them. The viewer shows up to 90,000
    sampled points. Calculations and dataset exports use the full scene.
-4. Use **Save cache** to keep computed columns. In **Create dataset specification**,
-   choose and order the columns and select the optional standardization. Edit a
-   class map or load a mapping JSON file. Use **Apply dataset specification** on
-   the active scene and choose labeled or unlabeled mode. Applied datasets are
-   kept separately from their untransformed feature caches.
-5. Use **Check dataset**, **Analyze scenes**, **Export**, or **Save view** to
-   inspect conformity, write reports, export cached values, or capture the
+4. Use **Save feature store** to keep computed columns. In **Create dataset specification**,
+   choose and order the columns and select the optional z-score standardisation. Edit a
+   class map or load a mapping JSON file. Use **Build dataset** on
+   the active scene and choose labeled or unlabeled mode. Built datasets are
+   kept separately from their untransformed feature stores.
+5. Use **Validate dataset**, **Analyze scenes**, **Export**, or **Save view** to
+   inspect conformity, write reports, export stored features, or capture the
    linked views. To compare several datasets with different source class
-   conventions, apply the same dataset specification to each scene first.
+   conventions, build each dataset from the same specification.
 
-The desktop runs import, feature computation, specification application and report
-creation in a background worker. Progress is shown when the core has a
-meaningful unit of work. Cancel during feature computation between blocks or
+The desktop runs import, feature computation, dataset construction and report
+creation in a background worker. Progress is shown as point batches or statistical populations complete. Cancel during feature computation between blocks or
 during analysis between groups of comparisons. File reads and final writes
 finish their current operation before returning. An interrupted calculation
 leaves the previous table available.
 
-A Parquet training export that excludes XYZ still opens for dataset checks.
+A Parquet training export that excludes XYZ still opens for validation.
 To view its saved feature values, select the Parquet scene, click
 **Link source geometry**, and choose the original point cloud or a source
-Parquet cache containing XYZ. Torino verifies the source fingerprint and point
+Parquet feature store containing XYZ. CompuTO Features verifies the source fingerprint and point
 IDs before displaying the saved features and labels. The link applies to the
 current session. It also supplies coordinates for point-cloud export while
 leaving the Parquet model columns unchanged.
 
-The CLI calls the same JSON file a dataset recipe. Existing JSON files can be
-opened directly by **Apply dataset specification**.
+The CLI calls the same JSON file a dataset specification. Existing JSON files can be
+opened directly by **Build dataset**.
 
-[Dataset specification and CLI examples](recipes.md) · [Analysis and report options](statistics.md)
+[Dataset specification and CLI examples](dataset-specifications.md) · [Analysis and report options](statistics.md)

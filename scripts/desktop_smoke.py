@@ -10,9 +10,9 @@ import numpy as np
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QApplication
 
-from torino_features.desktop_window import MainWindow
-from torino_features.recipe import apply_recipe, create_recipe
-from torino_features.store import read_metadata, save_scene
+from computo.desktop_window import MainWindow
+from computo.specification import build_dataset, create_dataset_specification
+from computo.store import read_metadata, save_scene
 
 VIEW_FEATURES = ("planarity__radius_0p02_m", "planarity__radius_0p03_m")
 
@@ -86,7 +86,7 @@ def _exercise(scene, capture, dataset_path):
                     assert window.screen().grabWindow(window.winId()).save(str(capture / "desktop.png"))
                 print("Opened a point cloud, computed two feature scales and rendered both with a shared camera.")
                 table = window.current_scene().table
-                save_scene(apply_recipe(table, create_recipe(table, VIEW_FEATURES)), dataset_path)
+                save_scene(build_dataset(table, create_dataset_specification(table, VIEW_FEATURES)), dataset_path)
                 state = "reopened"
                 window.open_paths([dataset_path])
             elif state == "reopened":

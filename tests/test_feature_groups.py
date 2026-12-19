@@ -1,10 +1,10 @@
 import csv
 
-from torino_features import (
-    Neighborhood, analyze, apply_recipe, check_conformity, compute_features, create_recipe,
+from computo import (
+    Neighborhood, analyze, build_dataset, validate_dataset, compute_features, create_dataset_specification,
     derive_feature, import_cloud, write_report,
 )
-from torino_features.store import read_metadata
+from computo.store import read_metadata
 
 
 def _scene(path, shift):
@@ -33,11 +33,11 @@ def test_groups_sampling_and_ranked_identity_in_report(tmp_path):
     first = compute_features(first, scales, ["red_raw"], group="radiometric")
     first = derive_feature(first, "contrast", ["red_raw"], neighborhood=scales[0])
     assert read_metadata(first)["features"]["red_raw__contrast__knn_6"]["group"] == "radiometric"
-    recipe = create_recipe(first, columns, labels=mapped)
-    assert recipe["recipe_version"] == 2
-    assert [entry["group"] for entry in recipe["columns"]] == ["geometric"] * 3 + ["radiometric"]
-    left, right = apply_recipe(first, recipe), apply_recipe(b, recipe)
-    report = check_conformity(left)
+    specification = create_dataset_specification(first, columns, labels=mapped)
+    assert specification["specification_version"] == 3
+    assert [entry["group"] for entry in specification["columns"]] == ["geometric"] * 3 + ["radiometric"]
+    left, right = build_dataset(first, specification), build_dataset(b, specification)
+    report = validate_dataset(left)
     assert report["ok"]
     assert any("Radiometric model inputs" in warning for warning in report["warnings"])
     result = analyze([left, right], sample_size="all", positive="crack", cross_correlation=True)

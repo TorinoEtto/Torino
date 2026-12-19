@@ -24,7 +24,7 @@ independently, run `python scripts/desktop_smoke.py`. Pass
 
 Install the wheel in a new virtual environment and verify the startup
 commands. The desktop extra can be installed from the wheel using
-`python -m pip install "torino_features-0.1.0-py3-none-any.whl[desktop]"`.
+`python -m pip install "computo_features-0.3.0-py3-none-any.whl[desktop]"`.
 See the [desktop tutorial](desktop.md) for running it from Spyder and the
 [performance check](performance.md) for the documented workload.
 
@@ -39,7 +39,7 @@ carry additional notices for bundled native libraries.
 The optional desktop dependencies install PySide6 Essentials and Shiboken
 under their published licensing terms, along with PyVista, PyVistaQt, QtPy and
 VTK. The desktop uses the separately distributed Qt wheels and does not
-bundle Qt into the Torino wheel. If distributing a native installer or frozen
+bundle Qt into the CompuTO Features wheel. If distributing a native installer or frozen
 application, retain the applicable dependency notices and satisfy Qt's LGPL
 terms for that distribution.
 
@@ -49,7 +49,13 @@ redistribution terms and attribution for that specific material.
 
 ## Version and archive
 
-1. Update the version in `pyproject.toml` and `CITATION.cff`. Confirm the
+Revision 3 uses version 0.3.0 while testing and metadata are completed. The
+first public release is planned as 1.0.0. Confirm the paper or thesis citation
+authors and authenticated ORCID identifiers before replacing the placeholders
+in `CITATION.cff` and `.zenodo.json`. Add a Zenodo version DOI only after an
+authorized deposit creates it.
+
+1. Update the version in `pyproject.toml`, `CITATION.cff` and `.zenodo.json`. Confirm the
    citation authors and release notes with the project team.
 2. Use the successful CI run for the release commit to prepare a version tag
    and a draft GitHub release. Attach the wheel and source archive. Verify

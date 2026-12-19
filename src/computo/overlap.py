@@ -4,11 +4,12 @@ from hashlib import blake2b
 
 import numpy as np
 
-from .store import COORDINATE_FINGERPRINT_KEY, read_metadata
+from .store import (
+    COORDINATE_FINGERPRINT_KEY, LEGACY_FINGERPRINT_KEY, LEGACY_POINT_ORDER_KEY, POINT_ORDER_KEY, read_metadata,
+)
 
 STEP_M = .0001
 HASH_BYTES = 16
-POINT_ORDER_KEY = b"torino.coordinates.point_order.v1"
 UNITS_TO_METRES = {
     "m": 1., "metre": 1., "meter": 1., "metres": 1., "meters": 1.,
     "mm": .001, "cm": .01, "km": 1000., "ft": .3048, "foot": .3048,
@@ -40,9 +41,9 @@ def attach_fingerprint(table, xyz, unit):
 
 def read_fingerprint(table, xyz=None):
     fields = table.schema.metadata or {}
-    stored = fields.get(COORDINATE_FINGERPRINT_KEY)
+    stored = fields.get(COORDINATE_FINGERPRINT_KEY, fields.get(LEGACY_FINGERPRINT_KEY))
     if stored is not None and len(stored) == table.num_rows * HASH_BYTES and (
-        fields.get(POINT_ORDER_KEY) == _point_order(table)
+        fields.get(POINT_ORDER_KEY, fields.get(LEGACY_POINT_ORDER_KEY)) == _point_order(table)
     ):
         return np.frombuffer(stored, dtype="V16")
     if xyz is not None:

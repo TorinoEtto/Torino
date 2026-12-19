@@ -1,3 +1,4 @@
 recursive-include docs *.md *.csv *.json
 recursive-include scripts *.py
 include CITATION.cff
+include CHANGELOG.md .zenodo.json

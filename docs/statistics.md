@@ -3,7 +3,7 @@
 ## Desktop workflow
 
 1. Open the scenes or Parquet datasets to compare. For a labeled analysis,
-   apply the same dataset specification to each scene and use its class
+   build each dataset from the same specification and use its class
    mapping. Keep one entry per scene when comparing across scenes.
 2. Select **Analyze scenes → All open scenes** to get both pooled and
    per-scene results. Choose **Current scene** for a single scene.
@@ -28,21 +28,21 @@ and IQR retain their scales.
 
 ## Command line
 
-Use `torino-features analyze` on untransformed feature caches or datasets made
-with the same recipe. The selected columns must have matching feature
-definitions and standardization across scenes.
+Use `computo analyze` on untransformed feature stores or datasets made
+with the same specification. The selected columns must have matching feature
+definitions and z-score standardisation across scenes.
 
 ```sh
-torino-features analyze scene05.parquet scene11.parquet scene16.parquet \
+computo analyze scene05.parquet scene11.parquet scene16.parquet \
   --output gravina-report --positive crack --sample-size 20000 --seed 0
-torino-features analyze mini-lille-cache.parquet --label-field class \
+computo analyze mini-lille-feature-store.parquet --label-field class \
   --ignore-class 0 --output lille-report
-torino-features analyze mini-dijon-cache.parquet --unlabeled --output dijon-report
+computo analyze mini-dijon-feature-store.parquet --unlabeled --output dijon-report
 ```
 
 By default, the command uses the canonical `label` column when present. For
-untransformed caches, `--label-field` identifies the raw label field. Use
-`--labels labels.json` or `--recipe specification.json` to resolve raw values
+untransformed feature stores, `--label-field` identifies the raw label field. Use
+`--labels labels.json` or `--specification specification.json` to resolve raw values
 through the same mappings used for dataset creation, including per-scene
 overrides. The GUI accepts a mapping or specification JSON under **Analyze scenes**.
 Class names appear in plots and tabular reports, and the CSV files retain
@@ -72,7 +72,7 @@ The analysis emits sample counts, median and IQR, missing fractions, AUC,
 Cliff's delta and Mann–Whitney p-values. With more than two classes it runs
 pairwise and one-vs-rest comparisons. With two classes it runs the single
 pairwise comparison. Use `--positive` to orient pairs involving the named
-class and select that class for one-vs-rest analysis. The tables record the
+class. The one-vs-rest overview includes every selected class. The tables record the
 signed direction of separation, raw AUC and oriented AUC
 `max(AUC, 1 − AUC)`. Cliff's delta is `2 × AUC − 1` for the same comparison.
 Benjamini–Hochberg correction is applied across the selected feature/scale
@@ -85,10 +85,10 @@ alongside it. The best-scale table is grouped by base feature and class
 contrast. Spearman correlation uses paired valid observations and flags
 connected groups above the configured absolute threshold, which defaults to
 0.95. Same-scale and same-feature comparisons are marked in the CSV.
-Algebraic identities among selected unstandardized features are listed
+Algebraic identities among selected untransformed features are listed
 independently of the observed correlations. Anisotropy and sphericity at the
-same scale share one rank when their values satisfy the exact complement
-relation and have the same valid-point mask. The full separability table
+same scale share one rank when their values satisfy the complement relation
+within storage rounding and have the same valid-point mask. The full separability table
 still gives each column and its direction.
 
 Open `report.html` in a browser. Plotly is embedded for offline viewing.
@@ -96,8 +96,8 @@ The HTML includes interactive distributions, a correlation matrix, AUC
 heatmaps and curves with a class-contrast selector, and tables with pooled and
 per-scene results. Geometric and radiometric figures and rankings have separate
 sections. Scene names come from the original filenames, with a suffix for
-collisions. Full source identifiers appear in the report details and CSVs. PNG and SVG figures show the first eligible pooled contrast
-and distribution column when there are multiple choices. The CSV files contain
+collisions. Full source identifiers appear in the report details and CSVs. PNG and SVG AUC figures show the pooled one-vs-rest overview for multiclass
+analyses. Distribution figures show the first eligible feature column. The CSV files contain
 all computed tables, and `analysis.json` records settings and feature
 definitions. The API exposes `analyze` and `write_report` with the same options.
 
@@ -122,3 +122,21 @@ best-feature plot and table select the highest pooled oriented AUC
 for ties. The table gives the direction (`higher_is_positive`,
 `lower_is_positive` or `tie`). Entries with too few valid observations remain
 blank. The menu and `separability.csv` include the pairwise comparisons.
+
+
+## Statistical definitions and assumptions
+
+| Output | Definition and interpretation |
+| --- | --- |
+| Descriptive statistics | Compute the minimum, empirical quartiles and maximum over finite observations. IQR is the third quartile minus the first. The missing fraction uses all sampled observations in the denominator. |
+| ROC AUC | For positive and negative samples of sizes `n₊` and `n₋`, compute `U₊ / (n₊ × n₋)`. This estimates the probability that a random positive score exceeds a random negative score, plus half the probability of a tie. Higher raw values are treated as positive scores. |
+| Cliff's delta | Compute `2 × AUC − 1`. Its sign expresses the direction of stochastic dominance without requiring normally distributed scores. |
+| Mann–Whitney U | Compute the two-sided asymptotic p-value with tie and continuity corrections. The usual null assumes independent draws from the same distribution. Spatially clustered point observations are generally dependent, so these p-values are exploratory. |
+| Benjamini–Hochberg | Adjust p-values within each population and class contrast across eligible feature columns. FDR control depends on the assumptions of the procedure, including independence or suitable positive dependence. Shared neighborhoods and scales can induce dependence. |
+| Spearman correlation | Pearson correlation of average ranks over paired finite observations. It quantifies monotonic association and is undefined for constant ranks. Redundancy groups connect features above the absolute correlation threshold. |
+| Two-sample Kolmogorov–Smirnov distance | The conformity report uses the supremum of the absolute difference between two empirical cumulative distribution functions. The threshold is descriptive. No KS significance test is used for conformity. |
+
+References for the reported measures include Mann and Whitney (1947),
+Hanley and McNeil (1982), Cliff (1993), Benjamini and Hochberg (1995),
+Spearman (1904), and the NIST two-sample KS description.
+[Mann–Whitney](https://doi.org/10.1214/aoms/1177730491) · [ROC AUC](https://doi.org/10.1148/radiology.143.1.7063747) · [Cliff](https://doi.org/10.1037/0033-2909.114.3.494) · [Benjamini–Hochberg](https://doi.org/10.1111/j.2517-6161.1995.tb02031.x) · [Spearman](https://doi.org/10.2307/1412159) · [KS distance](https://www.itl.nist.gov/div898/software/dataplot/refman1/auxillar/ks2samp.htm)

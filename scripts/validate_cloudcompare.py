@@ -11,8 +11,8 @@ from time import perf_counter
 import numpy as np
 from scipy.spatial import cKDTree
 
-from torino_features import Neighborhood, compute_features, import_cloud
-from torino_features.store import read_metadata
+from computo import Neighborhood, compute_features, import_cloud
+from computo.store import read_metadata
 
 REFERENCE_FEATURES = {
     "Roughness": "roughness",

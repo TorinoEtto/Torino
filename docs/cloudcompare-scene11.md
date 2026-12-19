@@ -7,10 +7,10 @@ where the search sphere fits inside the LAS bounds and retains the full
 comparison to document differences in neighborhood support.
 
 The reference comparison covers 17 exported CloudCompare columns at each of
-0.02, 0.03, 0.04, 0.05 and 0.06 m. Torino computed the same spherical features on
+0.02, 0.03, 0.04, 0.05 and 0.06 m. CompuTO Features computed the same spherical features on
 all 39,328 points in the supplied LAS before selecting the 12,000 reference rows.
 The [full metrics](cloudcompare-scene11.csv) give Pearson r, mean absolute error,
-signed bias (Torino minus CloudCompare), 95th-percentile absolute error, exact
+signed bias (CompuTO Features minus CloudCompare), 95th-percentile absolute error, exact
 agreement and valid counts for every comparison.
 
 ## Point matching
@@ -52,16 +52,16 @@ face. The confirmed difference in source extent explains why the reference can
 include neighbors beyond the bounds of the supplied LAS. At 0.06 m the mean count bias moves
 from −2.033 over all samples to +0.002 in the interior, and the corresponding
 second-eigenvalue bias falls from approximately −1.13 × 10⁻⁵ m² to −1 × 10⁻⁸ m².
-Torino keeps the requested radii and reports the boundary effect.
+CompuTO Features keeps the requested radii and reports the boundary effect.
 
 CloudCompare's unsigned roughness excludes the query point from the fitted
-plane. Torino uses the same convention for roughness. The separate offset
+plane. CompuTO Features uses the same convention for roughness. The separate offset
 feature uses all coordinates at the configured support scale. The reference
 contains no multi-scale offset or individual normal components, so synthetic
 scenes test their values and degeneracy behavior. The reference
 `Normal_change_rate` column is compared to surface variation, the ratio
 λ3/S for regular neighborhoods. These metrics report valid pairs explicitly
-because CloudCompare and Torino can treat sparse neighborhoods differently.
+because CloudCompare and CompuTO Features can treat sparse neighborhoods differently.
 
 Mean and Gaussian curvature, first-order moment and the two density columns
 are outside this comparison. The correlations and errors establish empirical
@@ -70,7 +70,7 @@ tolerance or certification of CloudCompare compatibility.
 
 ## Reproduce
 
-With Torino installed, run:
+With CompuTO Features installed, run:
 
 ```sh
 python scripts/validate_cloudcompare.py \

@@ -17,12 +17,12 @@ from PySide6.QtWidgets import (
 
 from .cloud_export import export_cloud
 from .compute import FEATURES, Neighborhood, compute_features
-from .conformity import check_conformity, matching_geometry
+from .conformity import validate_dataset, matching_geometry
 from .derived import OPERATIONS, derive_feature
 from .feature_groups import GROUPS, feature_group
 from .io import import_cloud
-from .recipe import (
-    COORDINATES, apply_recipe, create_recipe, engine_change_message, load_recipe, save_recipe, validate_recipe,
+from .specification import (
+    COORDINATES, build_dataset, create_dataset_specification, engine_change_message, load_dataset_specification, save_dataset_specification, validate_specification,
 )
 from .report import write_report
 from .statistics import analyze
@@ -132,7 +132,7 @@ class RecipeDialog(QDialog):
         for name in _features(scene.table):
             item = QListWidgetItem(name, self.columns)
             item.setCheckState(Qt.CheckState.Checked)
-        self.standardize = QCheckBox("Standardize features using this scene")
+        self.z_score_standardisation = QCheckBox("Fit z-score standardisation on this scene")
         self.coordinates = QCheckBox("Include X, Y and Z as model columns")
         self.attributes = QLineEdit()
         self.attributes.setPlaceholderText("For example, red, green, blue, intensity")
@@ -149,9 +149,9 @@ class RecipeDialog(QDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout = QVBoxLayout(self)
-        layout.addWidget(QLabel("Check columns and drag them into export order."))
+        layout.addWidget(QLabel("Select columns and drag them into export order."))
         layout.addWidget(self.columns, 1)
-        layout.addWidget(self.standardize)
+        layout.addWidget(self.z_score_standardisation)
         layout.addWidget(self.coordinates)
         form = QFormLayout()
         form.addRow("Source attributes", self.attributes)
@@ -221,7 +221,7 @@ class RecipeDialog(QDialog):
 class MainWindow(QMainWindow):
     def __init__(self, *, with_view=True):
         super().__init__()
-        self.setWindowTitle("Torino Features")
+        self.setWindowTitle("CompuTO Features")
         self.resize(1330, 800)
         self.scenes = []
         self._job = None
@@ -267,7 +267,7 @@ class MainWindow(QMainWindow):
         self.offset.setPlaceholderText("Optional radius or k:32")
         self.compute_button = QPushButton("Compute selected features")
         self.compute_button.clicked.connect(self.compute_scene)
-        self.derive_button = QPushButton("Derive from cached columns")
+        self.derive_button = QPushButton("Derive from stored features")
         self.derive_button.clicked.connect(self._derive)
 
         sidebar = QWidget()
@@ -309,11 +309,11 @@ class MainWindow(QMainWindow):
         toolbar.setMovable(False)
         self.addToolBar(toolbar)
         self.open_action = self._action(toolbar, "Open scenes", self._open_dialog, QKeySequence.StandardKey.Open)
-        self.save_action = self._action(toolbar, "Save cache", self._save_cache, QKeySequence.StandardKey.Save)
+        self.save_action = self._action(toolbar, "Save feature store", self._save_feature_store, QKeySequence.StandardKey.Save)
         toolbar.addSeparator()
-        self.recipe_action = self._action(toolbar, "Create dataset specification", self._create_recipe)
-        self.apply_action = self._action(toolbar, "Apply dataset specification", self._apply_recipe)
-        self.check_action = self._action(toolbar, "Check dataset", self._check)
+        self.specification_action = self._action(toolbar, "Create dataset specification", self._create_dataset_specification)
+        self.build_action = self._action(toolbar, "Build dataset", self._build_dataset)
+        self.validate_action = self._action(toolbar, "Validate dataset", self._validate_dataset)
         self.export_action = self._action(toolbar, "Export", self._export)
         toolbar.addSeparator()
         self.analyze_action = self._action(toolbar, "Analyze scenes", self._analyze)
@@ -371,10 +371,10 @@ class MainWindow(QMainWindow):
         self.save_action.setEnabled(active)
         has_features = active and bool(_features(scene.table))
         self.derive_button.setEnabled(has_features and scene.dataset is not scene.table)
-        self.recipe_action.setEnabled(has_features and scene.dataset is not scene.table)
-        self.apply_action.setEnabled(active and scene.dataset is not scene.table)
+        self.specification_action.setEnabled(has_features and scene.dataset is not scene.table)
+        self.build_action.setEnabled(active and scene.dataset is not scene.table)
         self.analyze_action.setEnabled(active and (has_features or scene.dataset is not None))
-        self.check_action.setEnabled(active and scene.dataset is not None)
+        self.validate_action.setEnabled(active and scene.dataset is not None)
         self.export_action.setEnabled(active and (has_features or scene.dataset is not None))
         self.link_action.setEnabled(active and scene.dataset is scene.table
                                     and not all(axis in scene.table.column_names for axis in COORDINATES))
@@ -398,7 +398,7 @@ class MainWindow(QMainWindow):
         if scene is not None:
             name = read_metadata(scene.table)["source_name"]
             count = len(_features(scene.table))
-            summary = f"{name}\n{scene.table.num_rows:,} points · {count} cached features"
+            summary = f"{name}\n{scene.table.num_rows:,} points · {count} stored features"
             if scene.dataset is not None:
                 summary += " · Specification applied"
             if scene.linked_geometry is not None:
@@ -441,7 +441,7 @@ class MainWindow(QMainWindow):
         def verify(_progress, cancelled):
             source = _load(Path(path))
             if not all(axis in source.column_names for axis in COORDINATES):
-                raise ValueError("Choose the original point cloud or a source cache with X, Y and Z.")
+                raise ValueError("Choose the original point cloud or a feature store with X, Y and Z.")
             _cancel_point(cancelled)
             xyz = matching_geometry(scene.table, source)
             columns = {"point_id": scene.table["point_id"], **dict(zip(COORDINATES, xyz.T))}
@@ -500,7 +500,7 @@ class MainWindow(QMainWindow):
         if self._closing:
             self.close()
         else:
-            QMessageBox.warning(self, "Torino Features", message)
+            QMessageBox.warning(self, "CompuTO Features", message)
 
     @Slot()
     def _cancelled(self):
@@ -638,17 +638,17 @@ class MainWindow(QMainWindow):
             return None
         return path
 
-    def _save_cache(self):
+    def _save_feature_store(self):
         scene = self.current_scene()
-        path = self._destination("Save feature cache", f"{Path(scene.name).stem}-cache.parquet",
+        path = self._destination("Save feature store", f"{Path(scene.name).stem}-feature-store.parquet",
                                  "Parquet (*.parquet)", ".parquet")
         if path:
             def save(_progress, cancelled):
                 _cancel_point(cancelled)
                 save_scene(scene.table, path)
-            self._start("Saving cache…", save)
+            self._start("Saving feature store…", save)
 
-    def _create_recipe(self):
+    def _create_dataset_specification(self):
         scene = self.current_scene()
         dialog = RecipeDialog(self, scene)
         if dialog.exec() != QDialog.DialogCode.Accepted:
@@ -656,30 +656,30 @@ class MainWindow(QMainWindow):
         columns = dialog.selected_columns()
         attributes = _values(dialog.attributes.text())
         coordinates = dialog.coordinates.isChecked()
-        standardize = dialog.standardize.isChecked()
+        z_score_standardisation = dialog.z_score_standardisation.isChecked()
         labels = dialog.label_spec
-        path = self._destination("Save dataset specification", "dataset-specification.json", "JSON (*.json)", ".json")
+        path = self._destination("Save dataset specification", "dataset_spec.json", "JSON (*.json)", ".json")
         if path:
             def create(_progress, cancelled):
-                recipe = create_recipe(scene.table, columns, attributes=attributes, coordinates=coordinates,
-                                       labels=labels, standardize=standardize)
+                specification = create_dataset_specification(scene.table, columns, attributes=attributes, coordinates=coordinates,
+                                       labels=labels, z_score_standardisation=z_score_standardisation)
                 _cancel_point(cancelled)
-                save_recipe(recipe, path)
+                save_dataset_specification(specification, path)
             self._start("Creating dataset specification…", create)
 
-    def _apply_recipe(self):
+    def _build_dataset(self):
         path, _ = QFileDialog.getOpenFileName(self, "Open dataset specification", "", "JSON (*.json)")
         if not path:
             return
         scene = self.current_scene()
         try:
-            recipe = load_recipe(path)
+            specification = load_dataset_specification(path)
         except (OSError, ValueError, KeyError) as error:
             QMessageBox.warning(self, "Invalid dataset specification", str(error))
             return
-        modes = ["Use the specified class mapping", "Apply as unlabeled"]
-        index = 0 if scene.label_field or recipe["labels"] is None else 1
-        mode, accepted = QInputDialog.getItem(self, "Apply dataset specification", "Labels", modes, index, False)
+        modes = ["Use the specified class mapping", "Build as unlabeled"]
+        index = 0 if scene.label_field or specification["labels"] is None else 1
+        mode, accepted = QInputDialog.getItem(self, "Build dataset", "Labels", modes, index, False)
         if accepted:
             workers = self.workers.value() or None
 
@@ -693,18 +693,18 @@ class MainWindow(QMainWindow):
                         engine_change_message(name, change) for name, change in changes.items()
                     ))
 
-            self._start("Applying dataset specification…", lambda progress, cancelled: apply_recipe(
-                scene.table, recipe, unlabeled=mode == modes[1], workers=workers,
+            self._start("Building dataset…", lambda progress, cancelled: build_dataset(
+                scene.table, specification, unlabeled=mode == modes[1], workers=workers,
                 progress=progress, cancelled=cancelled,
             ), applied)
 
-    def _check(self):
+    def _validate_dataset(self):
         scene = self.current_scene()
         candidates = [other for other in self.scenes if other is not scene and other.dataset is not None]
         against = None
         if candidates:
-            labels = ["Specification only", *[f"{i}. {other.display_name}" for i, other in enumerate(candidates, 1)]]
-            mode, accepted = QInputDialog.getItem(self, "Check dataset", "Compare against", labels, editable=False)
+            labels = ["Validate this dataset only", *[f"{i}. {other.display_name}" for i, other in enumerate(candidates, 1)]]
+            mode, accepted = QInputDialog.getItem(self, "Validate dataset", "Compare against", labels, editable=False)
             if not accepted:
                 return
             if mode != labels[0]:
@@ -720,7 +720,7 @@ class MainWindow(QMainWindow):
                 self, "Dataset conformity", "\n".join(["Conformant" if report["ok"] else "Errors found", *lines]),
             )
 
-        self._start("Checking conformity…", lambda _progress, _cancelled: check_conformity(
+        self._start("Validating dataset…", lambda _progress, _cancelled: validate_dataset(
             scene.dataset, against=against.dataset if against is not None else None,
             left_geometry=scene.geometry,
             right_geometry=against.geometry if against is not None else None,
@@ -810,13 +810,13 @@ class MainWindow(QMainWindow):
 
         def report(progress, cancelled):
             config = json.loads(Path(label_file).read_text(encoding="utf-8")) if label_file and not only_distributions else None
-            recipe = validate_recipe(config) if isinstance(config, dict) and "recipe_version" in config else None
-            labels = config if recipe is None else None
+            specification = validate_specification(config) if isinstance(config, dict) and {"specification_version", "recipe_version"} & config.keys() else None
+            labels = config if specification is None else None
             if len(fields) > 1 and config is None and not only_distributions:
                 raise ValueError("Choose a class mapping JSON or use the same label field for every scene.")
             result = analyze(
                 tables, label_field=None if only_distributions else field, unlabeled=only_distributions,
-                labels=labels, recipe=recipe,
+                labels=labels, specification=specification,
                 positive=selected_positive, ignore=ignored_classes, sample_size=sample_size,
                 group=group, cross_correlation=cross_correlation,
                 progress=progress, cancelled=cancelled,
@@ -834,7 +834,7 @@ class MainWindow(QMainWindow):
     def _export(self):
         scene = self.current_scene()
         output = self._destination(
-            "Export dataset" if scene.dataset is not None else "Export cached features",
+            "Export dataset" if scene.dataset is not None else "Export stored features",
             f"{Path(scene.name).stem}-export.parquet",
             "Parquet (*.parquet);;LAS (*.las);;LAZ (*.laz);;PLY (*.ply);;E57 (*.e57)", ".parquet",
         )

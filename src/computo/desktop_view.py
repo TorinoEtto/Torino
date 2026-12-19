@@ -136,7 +136,7 @@ class LinkedViews(QWidget):
             options.append(("Mapped classes", "class", (dataset, "label")))
         if label_field in table.column_names:
             options.append(("Labels · " + label_field.removeprefix("attr__"), "class", (table, label_field)))
-        for origin, source in (("cache", table), ("dataset", dataset)):
+        for origin, source in (("feature_store", table), ("dataset", dataset)):
             if source is None or (origin == "dataset" and source is table):
                 continue
             metadata = read_metadata(source)

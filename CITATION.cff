@@ -1,9 +1,16 @@
 cff-version: 1.2.0
-message: "If you use Torino Features in your research, please cite this software."
-title: "Torino Features"
+message: "If you use CompuTO Features in your research, please cite this software."
+title: "CompuTO Features"
 type: software
 authors:
-  - name: "Torino Features contributors"
-version: 0.1.0
+  - name: "Author name (TBD)"
+    # Add the authenticated https://orcid.org/ URL before the 1.0.0 deposit.
+version: 0.3.0
 license: MIT
 repository-code: "https://github.com/TorinoEtto/Torino"
+keywords:
+  - 3D point clouds
+  - LiDAR
+  - multiscale descriptors
+  - radiometry
+  - dataset validation

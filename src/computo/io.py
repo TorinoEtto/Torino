@@ -71,7 +71,7 @@ def _read_ply(path):
         axis_names.append(name)
     xyz = np.column_stack([vertices[name] for name in axis_names]).astype(np.float64)
     attributes = {name: vertices[name] for name in names if name not in axis_names}
-    return _points(xyz, np.arange(len(xyz)), attributes), {"reader": "torino-features", "reader_format": "ply-1.0"}
+    return _points(xyz, np.arange(len(xyz)), attributes), {"reader": "computo", "reader_format": "ply-1.0"}
 
 
 def _e57_coordinates(data):
@@ -138,10 +138,13 @@ def _export_manifest(source, fingerprint):
         manifest = json.loads(sidecar.read_text(encoding="utf-8"))
     except (UnicodeError, json.JSONDecodeError):
         return None
-    if not isinstance(manifest, dict) or "torino_export_version" not in manifest:
+    if not isinstance(manifest, dict):
         return None
-    if manifest["torino_export_version"] != 1 or manifest.get("sha256") != fingerprint:
-        raise ValueError(f"Unsupported or mismatched Torino export sidecar: {sidecar.name}.")
+    schema_version = manifest.get("computo_export_version", manifest.get("torino_export_version"))
+    if schema_version is None:
+        return None
+    if schema_version != 1 or manifest.get("sha256") != fingerprint:
+        raise ValueError(f"Unsupported or mismatched CompuTO Features export sidecar: {sidecar.name}.")
     return manifest
 
 
@@ -155,8 +158,11 @@ def _detect_format(source):
     if signature.startswith(b"LASF"):
         import laspy
 
-        with laspy.open(source) as reader:
-            return "laz" if reader.header.are_points_compressed else "las"
+        try:
+            with laspy.open(source) as reader:
+                return "laz" if reader.header.are_points_compressed else "las"
+        except (laspy.errors.LaspyException, ValueError, OSError) as error:
+            raise ValueError(f"{source.name}: could not read LAS/LAZ header: {error}") from error
     if signature.startswith((b"ply\n", b"ply\r\n")):
         return "ply"
     if signature == b"ASTM-E57":
@@ -164,8 +170,30 @@ def _detect_format(source):
     raise ValueError(f"{source.name}: unrecognized point cloud signature. Expected LAS, LAZ, PLY or E57.")
 
 
-def import_cloud(source, *, coordinate_unit=None, coordinate_frame=None):
-    """Import one file as an Arrow table with scene and source metadata."""
+def import_cloud(
+    source: str | Path, *, coordinate_unit: str | None = None, coordinate_frame: str | None = None,
+) -> pa.Table:
+    """Import a LAS, LAZ, PLY or E57 point cloud by its file signature.
+
+    Parameters
+    ----------
+    source : str or pathlib.Path
+        Point cloud path.
+    coordinate_unit : str, optional
+        Declare the coordinate unit without rescaling input coordinates.
+    coordinate_frame : str, optional
+        Identifier for a known common local reference frame.
+
+    Returns
+    -------
+    pyarrow.Table
+        Float64 coordinates, point identifiers, attributes and source metadata.
+
+    Warns
+    -----
+    FormatMismatchWarning
+        The detected input format differs from the filename extension.
+    """
     source = Path(source)
     readers = {"las": _read_las, "laz": _read_las, "ply": _read_ply, "e57": _read_e57}
     fingerprint = _digest(source)
@@ -221,5 +249,5 @@ def import_cloud(source, *, coordinate_unit=None, coordinate_frame=None):
         "features": {},
         **details,
     }
-    metadata["reader_version"] = version(metadata["reader"])
+    metadata["reader_version"] = version("computo-features" if metadata["reader"] == "computo" else metadata["reader"])
     return write_metadata(table, metadata)

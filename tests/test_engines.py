@@ -1,10 +1,10 @@
 import pyarrow as pa
 import pytest
 
-from torino_features import Neighborhood, analyze, apply_recipe, check_conformity, compute_features, create_recipe, import_cloud
-from torino_features.compute import REFERENCE_ENGINE, compute_requests
-from torino_features.derived import derive_feature
-from torino_features.store import load_scene, read_metadata, save_scene, write_metadata
+from computo import Neighborhood, analyze, build_dataset, validate_dataset, compute_features, create_dataset_specification, import_cloud
+from computo.compute import REFERENCE_ENGINE, compute_requests
+from computo.derived import derive_feature
+from computo.store import load_scene, read_metadata, save_scene, write_metadata
 
 
 @pytest.fixture
@@ -31,16 +31,16 @@ def test_legacy_engine_cache_and_recipe_migrate(cloud, tmp_path):
     save_scene(legacy, path)
     legacy = load_scene(path)
     assert legacy[column].to_pylist() == [.25] * legacy.num_rows
-    recipe = create_recipe(legacy, [column, derived])
-    computed = apply_recipe(legacy, recipe)
+    specification = create_dataset_specification(legacy, [column, derived])
+    computed = build_dataset(legacy, specification)
     assert computed.column_names == ["point_id", column, derived]
     assert computed[column].equals(reference[column])
     assert computed[derived].equals(derive_feature(reference, "contrast", [column])[derived])
-    assert apply_recipe(cloud, recipe).equals(computed)
+    assert build_dataset(cloud, specification).equals(computed)
     changes = read_metadata(computed)["dataset"]["engine_changes"]
     assert changes == {name: {"expected": "jakteristics", "actual": REFERENCE_ENGINE}
                        for name in (column, derived)}
-    report = check_conformity(computed, strict=True)
+    report = validate_dataset(computed, strict=True)
     assert report["ok"]
     assert len([message for message in report["warnings"] if "Engine changed" in message]) == 2
 
@@ -51,13 +51,14 @@ def test_legacy_fixed_offset_recipe_keeps_columns_but_analysis_deduplicates(clou
     legacy = compute_requests(cloud, [("offset", scale, support) for scale in scales])
     expected = [name for name in legacy.column_names if name.startswith("offset__")]
     assert len(expected) == 2
-    recipe = create_recipe(legacy, expected)
-    recipe["recipe_version"] = 1
-    for column in recipe["columns"]:
+    specification = create_dataset_specification(legacy, expected)
+    del specification["specification_version"]
+    specification["recipe_version"] = 1
+    for column in specification["columns"]:
         del column["group"]
-    for definition in recipe["features"].values():
+    for definition in specification["features"].values():
         del definition["group"]
-    applied = apply_recipe(cloud, recipe)
+    applied = build_dataset(cloud, specification)
     assert applied.column_names == ["point_id", *expected]
     analysis = analyze([applied], unlabeled=True)
     assert len(analysis.features) == 1

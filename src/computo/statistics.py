@@ -1,5 +1,6 @@
 """Descriptive and class-separability statistics for one or more scenes."""
 
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from itertools import combinations
 import json
@@ -7,11 +8,10 @@ import warnings
 
 import numpy as np
 import pyarrow as pa
-import pyarrow as pa
 from scipy.stats import ConstantInputWarning, mannwhitneyu, spearmanr
 
 from .local_features import RAW_RADIOMETRIC_FEATURES
-from .recipe import _encode_labels, _field, _label_classes, _label_spec, _scalar_token, class_raw_values
+from .specification import _encode_labels, _field, _label_classes, _label_spec, _scalar_token, class_raw_values, validate_specification
 from .store import read_metadata
 from .feature_groups import GROUPS, same_definition, with_group
 
@@ -53,12 +53,12 @@ def _labels(table, field):
 
 def _scene_classes(table, metadata, field, mapping):
     dataset = metadata.get("dataset", {})
-    embedded = dataset.get("recipe", {}).get("labels")
+    embedded = dataset.get("dataset_specification", {}).get("labels")
     if dataset.get("label_mode") == "unlabeled":
         return _labels(table, None), {}
     if "label" in table.column_names and embedded is not None and field is None:
         if mapping is not None and _label_spec(mapping, metadata) != _label_spec(embedded, metadata):
-            raise ValueError("To change a mapped dataset's classes, analyze its source cache or apply a new specification.")
+            raise ValueError("To change a mapped dataset's classes, analyze its feature store or build from a new specification.")
         raw = dataset.get("class_raw_values")
         if raw is None:
             raw = {name: values for name, values in class_raw_values(_label_spec(embedded, metadata)).items()
@@ -266,7 +266,7 @@ def _rank(rows, feature_info, aliases):
 
 def _original_values(table, spec):
     values = table[spec["column"]].to_numpy().astype("float64", copy=False)
-    transform = spec["standardization"]
+    transform = spec["z_score_standardisation"]
     return values if transform is None else values * transform["scale"] + transform["mean"]
 
 
@@ -277,7 +277,7 @@ def _ranking_aliases(tables, info):
         if spec["feature"] in ("anisotropy", "sphericity"):
             signature = {
                 name: value for name, value in spec.items()
-                if name not in ("column", "feature", "standardization")
+                if name not in ("column", "feature", "z_score_standardisation")
             }
             keys.setdefault(json.dumps(signature, sort_keys=True), {})[spec["feature"]] = spec
     aliases = {}
@@ -291,7 +291,7 @@ def _ranking_aliases(tables, info):
             finite = np.isfinite(left)
             observed |= bool(finite.any())
             tolerance = sum(
-                np.finfo(np.float32).eps * (spec["standardization"] or {}).get("scale", 1)
+                np.finfo(np.float32).eps * (spec["z_score_standardisation"] or {}).get("scale", 1)
                 for spec in (a, b) if table[spec["column"]].type == pa.float32()
             )
             if not np.array_equal(finite, np.isfinite(right)) or not np.allclose(
@@ -321,7 +321,7 @@ def _scene_names(metadata):
 def _identities(info):
     by_scale = {}
     for name, spec in info.items():
-        if spec["standardization"] is None and spec["neighborhood"] is not None:
+        if spec["z_score_standardisation"] is None and spec["neighborhood"] is not None:
             scale = spec["neighborhood"]
             key = (scale["kind"], scale["value"], scale["unit"])
             by_scale.setdefault(key, {})[spec["feature"]] = name
@@ -350,11 +350,63 @@ def _unique_columns(names, info):
 
 
 def analyze(
-    tables, columns=None, *, label_field=None, unlabeled=False, classes=None, ignore=(),
-    positive=None, sample_size=DEFAULT_SAMPLE_SIZE, seed=0, redundancy_threshold=.95,
-    labels=None, recipe=None, group=None, cross_correlation=False, progress=None, cancelled=None,
-):
-    """Analyze the pooled observations and individual scene populations."""
+    tables: Iterable[pa.Table], columns: Iterable[str] | None = None, *, label_field: str | None = None,
+    unlabeled: bool = False, classes: Iterable[str | int] | None = None, ignore: Iterable[str | int] = (),
+    positive: str | int | None = None, sample_size: int | str | None = DEFAULT_SAMPLE_SIZE, seed: int = 0,
+    redundancy_threshold: float = .95, labels: dict | None = None, specification: dict | None = None,
+    group: str | None = None, cross_correlation: bool = False,
+    progress: Callable[[int, int], None] | None = None, cancelled: Callable[[], bool] | None = None,
+    recipe: dict | None = None,
+) -> Analysis:
+    """Analyze pooled and per-scene feature populations.
+
+    Parameters
+    ----------
+    tables : iterable of pyarrow.Table
+        Feature stores or datasets with matching feature definitions.
+    columns : iterable of str, optional
+        Feature columns, in display order.
+    label_field : str, optional
+        Source attribute containing labels for scenes without mapped classes.
+    unlabeled : bool
+        Restrict the analysis to descriptive statistics and correlations.
+    classes, ignore : iterable, optional
+        Included and excluded class names or raw codes.
+    positive : str or int, optional
+        Orient pairwise comparisons involving this class.
+    sample_size, seed : int or str or None, int
+        Maximum observations per population, or "all" for no limit, and the
+        pseudorandom sampling seed.
+    redundancy_threshold : float
+        Minimum absolute Spearman correlation for grouping columns.
+    labels, specification : dict, optional
+        Explicit canonical labels or a dataset specification supplying them.
+    group : str, optional
+        Restrict analysis to one feature group.
+    cross_correlation : bool
+        Include correlations between geometric and radiometric features.
+    progress, cancelled : callable, optional
+        Receive completed and total populations, or return True to cancel.
+    recipe : dict, optional
+        Deprecated spelling of `specification`.
+
+    Returns
+    -------
+    Analysis
+        Settings, feature definitions, and statistical result tables.
+
+    Notes
+    -----
+    AUC and rank effect sizes are dimensionless. Sampling, assumptions and
+    statistical references are described in docs/statistics.md.
+    """
+    if recipe is not None:
+        if specification is not None:
+            raise TypeError("Specify the dataset specification once.")
+        warnings.warn("recipe is deprecated. Use specification.", DeprecationWarning, stacklevel=2)
+        specification = recipe
+    if specification is not None:
+        specification = validate_specification(specification)
     tables = list(tables)
     if not tables or any(not table.num_rows for table in tables):
         raise ValueError("Analysis requires one or more nonempty scenes.")
@@ -387,17 +439,17 @@ def analyze(
         for table, meta in zip(tables, metadata):
             if name not in table.column_names or not same_definition(meta["features"].get(name), definitions[name]):
                 raise ValueError(f"Column {name!r} has a missing or different definition in {meta['source_name']}.")
-            spec = meta.get("dataset", {}).get("recipe", {}).get("columns", [])
-            transform = next((entry.get("standardization") for entry in spec if entry["name"] == name), None)
+            spec = meta.get("dataset", {}).get("dataset_specification", {}).get("columns", [])
+            transform = next((entry.get("z_score_standardisation") for entry in spec if entry["name"] == name), None)
             transforms.append(transform)
         if any(value != transforms[0] for value in transforms[1:]):
-            raise ValueError(f"Column {name!r} has different standardization between scenes.")
-        info[name] = {"column": name, **with_group(definitions[name]), "standardization": transforms[0]}
+            raise ValueError(f"Column {name!r} has different z-score standardisation between scenes.")
+        info[name] = {"column": name, **with_group(definitions[name]), "z_score_standardisation": transforms[0]}
         if info[name]["feature"] in RAW_RADIOMETRIC_FEATURES:
             info[name]["neighborhood"] = None
     names = list(_unique_columns(names, info))
     info = {name: info[name] for name in names}
-    mapping = labels if labels is not None else (recipe or {}).get("labels")
+    mapping = labels if labels is not None else (specification or {}).get("labels")
     _label_classes(mapping)
     class_data = [
         (np.full(table.num_rows, None, dtype=object), {}) if unlabeled

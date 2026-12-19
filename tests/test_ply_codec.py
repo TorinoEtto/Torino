@@ -2,7 +2,7 @@ import struct
 
 import pytest
 
-from torino_features import import_cloud
+from computo import import_cloud
 
 
 @pytest.mark.parametrize("encoding", ["ascii", "binary_little_endian", "binary_big_endian"])

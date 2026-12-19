@@ -12,8 +12,8 @@ def launch(paths=()):
     from .desktop_window import MainWindow
 
     existing = QApplication.instance()
-    app = existing or QApplication(["torino-gui"])
-    app.setApplicationName("Torino Features")
+    app = existing or QApplication(["computo-gui"])
+    app.setApplicationName("CompuTO Features")
     app.setStyle("Fusion")
     window = MainWindow()
     window.show()
@@ -25,7 +25,7 @@ def launch(paths=()):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Open the Torino Features desktop.")
+    parser = argparse.ArgumentParser(description="Open the CompuTO Features desktop.")
     parser.add_argument("scenes", nargs="*", type=Path)
     args = parser.parse_args(argv)
     try:

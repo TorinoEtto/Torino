@@ -1,7 +1,9 @@
 """Define and reproduce the ordered model columns of a dataset."""
 
+from collections.abc import Callable, Iterable
 import json
 from pathlib import Path
+import warnings
 
 import numpy as np
 import pyarrow as pa
@@ -12,10 +14,11 @@ from .compute import REFERENCE_ENGINE, Neighborhood, compute_requests, describe_
 from .derived import derive_feature
 from .overlap import attach_fingerprint
 from .feature_groups import column_group, same_definition, with_group
+from .specification_schema import SPECIFICATION_VERSION, upgrade_specification
 from .store import feature_field, read_metadata, save_json, write_metadata
 
 COORDINATES = ("x", "y", "z")
-SCHEMA_VERSION = 2
+
 SAMPLE_SIZE = 8192
 SAMPLE_SEED = 0
 
@@ -97,10 +100,11 @@ def _feature_request(definition):
     )
 
 
-def validate_recipe(recipe):
-    if not isinstance(recipe, dict) or recipe.get("recipe_version") not in (1, SCHEMA_VERSION):
-        raise ValueError("Unsupported dataset recipe version.")
-    columns = recipe["columns"]
+def validate_specification(specification):
+    specification = upgrade_specification(specification)
+    if not isinstance(specification, dict) or specification.get("specification_version") != SPECIFICATION_VERSION:
+        raise ValueError("Unsupported dataset specification version.")
+    columns = specification["columns"]
     if not isinstance(columns, list) or not all(
         isinstance(entry, dict) and isinstance(entry.get("name"), str)
         and isinstance(entry.get("type"), str) for entry in columns
@@ -109,48 +113,96 @@ def validate_recipe(recipe):
     names = [entry["name"] for entry in columns]
     if not names or len(set(names)) != len(names) or set(names) & {"point_id", "label"}:
         raise ValueError("Recipe model columns must have unique, non-reserved names.")
-    features = recipe["features"]
+    features = specification["features"]
     if not isinstance(features, dict) or not features or not set(features) <= set(names):
-        raise ValueError("The recipe must define the selected feature columns.")
-    _label_classes(recipe["labels"])
+        raise ValueError("The specification must define the selected feature columns.")
+    _label_classes(specification["labels"])
     for column in columns:
         name = column["name"]
         if name not in features and name not in COORDINATES and not name.startswith("attr__"):
             raise ValueError(f"Column {name!r} is neither a feature, a coordinate nor a source attribute.")
         pa.type_for_alias(column["type"])
-        if recipe["recipe_version"] == SCHEMA_VERSION:
-            expected_group = with_group(features[name])["group"] if name in features else column_group(name)
-            if "group" not in column or column["group"] != expected_group:
-                raise ValueError(f"Column {name!r} has an inconsistent feature group.")
-        parameters = column.get("standardization")
+        expected_group = with_group(features[name])["group"] if name in features else column_group(name)
+        if "group" not in column or column["group"] != expected_group:
+            raise ValueError(f"Column {name!r} has an inconsistent feature group.")
+        parameters = column.get("z_score_standardisation")
         if parameters is not None and (
             name not in features or column["type"] not in ("float", "double")
             or not np.isfinite(parameters["mean"]) or not np.isfinite(parameters["scale"])
             or parameters["scale"] <= 0
         ):
-            raise ValueError(f"Invalid standardization for {name!r}.")
-    return recipe
+            raise ValueError(f"Invalid z-score standardisation for {name!r}.")
+    return specification
 
 
-def load_recipe(path):
-    return validate_recipe(json.loads(Path(path).read_text(encoding="utf-8")))
+def load_dataset_specification(path: str | Path) -> dict:
+    """Read and validate a JSON dataset specification.
+
+    Parameters
+    ----------
+    path : str or pathlib.Path
+        Current or legacy specification file.
+
+    Returns
+    -------
+    dict
+        Canonical field names with the original model column order.
+    """
+    specification = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+    result = validate_specification(specification)
+    if result is not specification:
+        warnings.warn("Legacy dataset specification format. Save the specification to migrate it.", FutureWarning,
+                      stacklevel=2)
+    return result
 
 
-def save_recipe(recipe, path):
-    save_json(validate_recipe(recipe), path)
+def save_dataset_specification(specification: dict, path: str | Path) -> None:
+    """Validate a specification and write JSON atomically.
+
+    Parameters
+    ----------
+    specification : dict
+        Dataset specification, optionally using legacy keys.
+    path : str or pathlib.Path
+        Output JSON path.
+    """
+    save_json(validate_specification(specification), path)
 
 
-def create_recipe(table, features, *, attributes=(), coordinates=False, labels=None, standardize=False):
-    """Build a recipe from cached training features, optionally fitting standardization."""
+def create_dataset_specification(
+    table: pa.Table, features: Iterable[str], *, attributes: Iterable[str] = (),
+    coordinates: bool = False, labels: dict | None = None, z_score_standardisation: bool = False,
+) -> dict:
+    """Define reproducible model columns from a training scene.
+
+    Parameters
+    ----------
+    table : pyarrow.Table
+        Feature store for the training scene.
+    features, attributes : iterable of str
+        Ordered computed features and source attributes, respectively.
+    coordinates : bool
+        Include the original XYZ as model columns.
+    labels : dict, optional
+        Source fields and canonical class mappings.
+    z_score_standardisation : bool
+        Fit feature means and population standard deviations on finite
+        training values. Transformed values are dimensionless.
+
+    Returns
+    -------
+    dict
+        Ordered model columns, feature definitions and fitted parameters.
+    """
     metadata = read_metadata(table)
     if "dataset" in metadata:
-        raise ValueError("Create a recipe from a computed scene before applying transformations.")
+        raise ValueError("Create a specification from a computed scene before applying transformations.")
     features = list(features)
     if not features or len(set(features)) != len(features):
-        raise ValueError("Choose distinct cached features for the recipe.")
+        raise ValueError("Choose distinct stored features for the specification.")
     missing = set(features) - metadata["features"].keys()
     if missing:
-        raise ValueError(f"Compute these features before creating the recipe: {', '.join(sorted(missing))}.")
+        raise ValueError(f"Compute these features before creating the specification: {', '.join(sorted(missing))}.")
     attributes = [_field(table, name) for name in attributes]
     if any(not name.startswith("attr__") for name in attributes):
         raise ValueError("Choose source attributes separately from features and coordinates.")
@@ -161,16 +213,16 @@ def create_recipe(table, features, *, attributes=(), coordinates=False, labels=N
          "group": definitions[name]["group"] if name in definitions else column_group(name)}
         for name in names
     ]
-    if standardize:
+    if z_score_standardisation:
         for column in columns[:len(features)]:
             name = column["name"]
             values = _values(table[name])
             values = values[np.isfinite(values)]
             if not len(values):
-                raise ValueError(f"Cannot fit standardization for {name!r}: no valid values.")
+                raise ValueError(f"Cannot fit z-score standardisation for {name!r}: no valid values.")
             if column["type"] != "float":
                 column["type"] = "double"
-            column["standardization"] = {"mean": float(values.mean()), "scale": float(values.std()) or 1.0}
+            column["z_score_standardisation"] = {"mean": float(values.mean()), "scale": float(values.std()) or 1.0}
 
     units = {metadata.get("coordinate_unit")}
     for definition in definitions.values():
@@ -179,8 +231,8 @@ def create_recipe(table, features, *, attributes=(), coordinates=False, labels=N
     units.discard(None)
     if len(units) > 1:
         raise ValueError("The selected features declare conflicting coordinate units.")
-    recipe = validate_recipe({
-        "recipe_version": SCHEMA_VERSION,
+    specification = validate_specification({
+        "specification_version": SPECIFICATION_VERSION,
         "columns": columns,
         "features": definitions,
         "coordinate_unit": next(iter(units), None),
@@ -188,7 +240,7 @@ def create_recipe(table, features, *, attributes=(), coordinates=False, labels=N
     })
     if labels is not None:
         _encode_labels(table, labels, metadata)
-    return recipe
+    return specification
 
 
 def _label_spec(labels, metadata):
@@ -278,20 +330,42 @@ def matches_engine_migration(actual, expected):
 
 
 def engine_change_message(name, change):
-    return f"Engine changed for {name}: {change['expected']} → {change['actual']} (recomputed with Torino)."
+    return f"Engine changed for {name}: {change['expected']} → {change['actual']} (recomputed with CompuTO Features)."
 
 
-def apply_recipe(table, recipe, *, unlabeled=False, workers=None, progress=None, cancelled=None):
-    """Apply a recipe to a raw or computed scene and return exactly its declared dataset schema."""
-    validate_recipe(recipe)
+def build_dataset(
+    table: pa.Table, specification: dict, *, unlabeled: bool = False, workers: int | None = None,
+    progress: Callable[[int, int], None] | None = None, cancelled: Callable[[], bool] | None = None,
+) -> pa.Table:
+    """Build the declared model columns for a source scene.
+
+    Parameters
+    ----------
+    table : pyarrow.Table
+        Source scene or feature store.
+    specification : dict
+        Dataset specification with column order, units and feature definitions.
+    unlabeled : bool
+        Emit null labels when the specification declares a label column.
+    workers : int, optional
+        CPU workers used when features must be computed.
+    progress, cancelled : callable, optional
+        Receive completed and total rows, or return True to cancel.
+
+    Returns
+    -------
+    pyarrow.Table
+        Dataset with the declared ordering and portable overlap fingerprints.
+    """
+    specification = validate_specification(specification)
     metadata = read_metadata(table)
     if "dataset" in metadata:
-        raise ValueError("Apply the recipe to a source scene or an untransformed feature cache.")
-    if recipe["coordinate_unit"] and metadata.get("coordinate_unit") and (
-        recipe["coordinate_unit"] != metadata["coordinate_unit"]
+        raise ValueError("Build the dataset from a source scene or an untransformed feature store.")
+    if specification["coordinate_unit"] and metadata.get("coordinate_unit") and (
+        specification["coordinate_unit"] != metadata["coordinate_unit"]
     ):
-        raise ValueError("Scene and recipe coordinate units differ.")
-    definitions = recipe["features"]
+        raise ValueError("Scene and specification coordinate units differ.")
+    definitions = specification["features"]
     pending = dict(definitions)
     derived = {}
     for name, definition in definitions.items():
@@ -315,7 +389,7 @@ def apply_recipe(table, recipe, *, unlabeled=False, workers=None, progress=None,
         cached = metadata["features"].get(expected_name)
         if cached is not None:
             if not same_definition(cached, expected_definition) or expected_name not in table.column_names:
-                raise ValueError(f"Cached definition differs from the recipe for {expected_name!r}.")
+                raise ValueError(f"Stored feature definition differs from the specification for {expected_name!r}.")
             continue
         request = _feature_request(expected_definition)
         actual_name, actual_definition, _ = describe_request(*request, metadata.get("coordinate_unit"))
@@ -323,7 +397,7 @@ def apply_recipe(table, recipe, *, unlabeled=False, workers=None, progress=None,
             same_definition(actual_definition, expected_definition)
             or matches_engine_migration(actual_definition, expected_definition)
         ):
-            raise ValueError(f"Installed engine or scale differs from the recipe for {expected_name!r}.")
+            raise ValueError(f"Installed engine or scale differs from the specification for {expected_name!r}.")
         requests.append(request)
     if requests:
         table = compute_requests(table, requests, storage_dtype="float64", workers=workers,
@@ -338,14 +412,14 @@ def apply_recipe(table, recipe, *, unlabeled=False, workers=None, progress=None,
         )
         actual = read_metadata(table)["features"].get(name)
         if not (same_definition(actual, definition) or matches_engine_migration(actual, definition)):
-            raise ValueError(f"Computed derived feature does not match recipe for {name!r}.")
+            raise ValueError(f"Computed derived feature does not match specification for {name!r}.")
     output = {"point_id": table["point_id"]}
-    for column in recipe["columns"]:
+    for column in specification["columns"]:
         name = column["name"]
         if name not in table.column_names:
             raise ValueError(f"Missing model column {name!r}.")
         array = table[name]
-        standard = column.get("standardization")
+        standard = column.get("z_score_standardisation")
         if standard is not None:
             _column_type(table, name)
             values = (_values(array) - standard["mean"]) / standard["scale"]
@@ -361,30 +435,27 @@ def apply_recipe(table, recipe, *, unlabeled=False, workers=None, progress=None,
     field = None
     raw_labels = {}
     label_mode = "none"
-    if recipe["labels"] is not None:
+    if specification["labels"] is not None:
         if unlabeled:
             output["label"] = pa.nulls(table.num_rows, type=pa.string())
             label_mode = "unlabeled"
         else:
-            output["label"], field = _encode_labels(table, recipe["labels"], metadata)
-            raw_labels = class_raw_values(_label_spec(recipe["labels"], metadata), table[field].unique().to_pylist())
+            output["label"], field = _encode_labels(table, specification["labels"], metadata)
+            raw_labels = class_raw_values(_label_spec(specification["labels"], metadata), table[field].unique().to_pylist())
             label_mode = "labeled"
     if cancelled is not None and cancelled():
         raise InterruptedError("Recipe application cancelled.")
     results = read_metadata(table)["features"]
     metadata["features"] = {
-        name: with_group(results[name]) if recipe["recipe_version"] == SCHEMA_VERSION else (
-            definitions[name] if same_definition(results[name], definitions[name]) else results[name]
-        )
-        for name in definitions
+        name: with_group(results[name]) for name in definitions
     }
     replacements = {
         name: {"expected": "jakteristics", "actual": REFERENCE_ENGINE}
         for name in definitions if _uses_legacy_engine(definitions[name])
     }
-    metadata["coordinate_unit"] = recipe["coordinate_unit"] or metadata.get("coordinate_unit")
+    metadata["coordinate_unit"] = specification["coordinate_unit"] or metadata.get("coordinate_unit")
     metadata["dataset"] = {
-        "recipe": recipe, "label_mode": label_mode, "source_label_field": field,
+        "dataset_specification": specification, "label_mode": label_mode, "source_label_field": field,
         "median_point_spacing": point_spacing(table), "spacing_sample_size": min(table.num_rows, SAMPLE_SIZE),
         "sample_seed": SAMPLE_SEED, "class_raw_values": raw_labels,
     }

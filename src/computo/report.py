@@ -7,6 +7,7 @@ from pathlib import Path
 
 import numpy as np
 
+from .statistics import Analysis
 from .store import atomic_output, save_json
 
 HEADERS = {
@@ -296,8 +297,21 @@ def _auc_figures(plotly, Figure, output, rows, features, stem=""):
     return heatmaps, curves, summary
 
 
-def write_report(analysis, output):
-    """Write all tables and a standalone interactive report to a directory."""
+def write_report(analysis: Analysis, output: str | Path) -> Path:
+    """Write a standalone interactive report, CSV tables and static figures.
+
+    Parameters
+    ----------
+    analysis : Analysis
+        Results from `analyze`.
+    output : str or pathlib.Path
+        Report directory, created if needed.
+
+    Returns
+    -------
+    pathlib.Path
+        Path of the HTML report.
+    """
     # Import plotting backends only when the caller requests a report.
     from matplotlib.figure import Figure
     import plotly.graph_objects as go
@@ -393,12 +407,12 @@ def write_report(analysis, output):
     limit = analysis.settings["sample_size"]
     sampling = "All points" if limit is None else f"Up to {limit:,} points per population"
     sections = [
-        "<!doctype html><html lang='en'><meta charset='utf-8'><title>Torino feature analysis</title>",
+        "<!doctype html><html lang='en'><meta charset='utf-8'><title>CompuTO Features analysis</title>",
         "<style>body{font:16px system-ui;margin:2rem auto;max-width:95%;color:#17232c}"
         "table{border-collapse:collapse;font-size:.88rem}td,th{padding:.35rem .7rem;border:1px solid #d5dadf}"
         "thead{background:#edf1f4}summary{cursor:pointer;font-weight:600;margin:.8rem 0}"
         "details{overflow:auto}footer{margin-top:1.5rem}</style><main>",
-        "<h1>Torino feature analysis</h1>",
+        "<h1>CompuTO Features analysis</h1>",
         f"<p>{labels}. {sampling}. Seed {analysis.settings['seed']}. "
         "Aggregate and per-scene populations are evaluated separately.</p>",
         _tables_html(scene_rows, ("name", "points")),

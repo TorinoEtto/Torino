@@ -4,7 +4,7 @@ import numpy as np
 import pyarrow as pa
 import pytest
 
-from torino_features import Neighborhood, analyze, compute_features, import_cloud, write_report
+from computo import Neighborhood, analyze, compute_features, import_cloud, write_report
 
 COLUMNS = ["planarity__knn_4", "linearity__knn_4"]
 

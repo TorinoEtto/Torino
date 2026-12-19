@@ -1,5 +1,6 @@
 """Convert explicitly described delimited point records to PLY."""
 
+from collections.abc import Iterable
 from decimal import Decimal
 from pathlib import Path
 import re
@@ -31,8 +32,26 @@ def _scalar(token, dtype):
     return value
 
 
-def convert_text(source, output, columns, *, delimiter=None):
-    """Write headerless text records to binary PLY, preserving declared scalar types."""
+def convert_text(
+    source: str | Path, output: str | Path, columns: Iterable[tuple[str, str]], *,
+    delimiter: str | None = None,
+) -> int:
+    """Convert explicitly described records to binary little-endian PLY.
+
+    Parameters
+    ----------
+    source, output : str or pathlib.Path
+        Headerless input and PLY destination.
+    columns : iterable of (str, str)
+        Ordered property names and PLY scalar types, including x, y and z.
+    delimiter : str, optional
+        One delimiter character. The default splits on runs of whitespace.
+
+    Returns
+    -------
+    int
+        Number of points written.
+    """
     source, output = Path(source), Path(output)
     if output.suffix.lower() != ".ply" or source.resolve() == output.resolve():
         raise ValueError("Choose a distinct output file with the .ply extension.")

@@ -42,8 +42,8 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
         run: python scripts/ci_check.py python -m pytest -q
-      - run: torino-features --help
-      - run: python -m torino_features.desktop --help
+      - run: computo --help
+      - run: python -m computo.desktop --help
       - name: Render synchronized desktop views
         if: runner.os == 'Linux' && matrix.python == '3.12'
         env:

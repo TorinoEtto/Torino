@@ -9,9 +9,9 @@ pytest.importorskip("PySide6")
 from PySide6.QtCore import QEventLoop, QTimer
 from PySide6.QtWidgets import QApplication, QMessageBox
 
-from torino_features import Neighborhood, apply_recipe, compute_features, create_recipe, import_cloud
-from torino_features.desktop_window import MainWindow
-from torino_features.store import read_metadata, save_scene
+from computo import Neighborhood, build_dataset, compute_features, create_dataset_specification, import_cloud
+from computo.desktop_window import MainWindow
+from computo.store import read_metadata, save_scene
 
 
 @pytest.fixture
@@ -80,7 +80,7 @@ def test_desktop_cancels_worker_without_replacing_cache(desktop, tmp_path, monke
             sleep(.002)
         raise InterruptedError
 
-    monkeypatch.setattr("torino_features.desktop_window.compute_features", cancelable)
+    monkeypatch.setattr("computo.desktop_window.compute_features", cancelable)
     desktop.compute_button.click()
     await_state(started.is_set)
     desktop.cancel_button.click()
@@ -95,7 +95,7 @@ def test_reopened_dataset_links_only_matching_geometry_in_dataset_order(desktop,
     original = import_cloud(source)
     column = "planarity__radius_0p02_coord"
     cached = compute_features(original, [Neighborhood("radius", ".02")], ["planarity"])
-    dataset = apply_recipe(cached, create_recipe(cached, [column])).take([1, 0, 3])
+    dataset = build_dataset(cached, create_dataset_specification(cached, [column])).take([1, 0, 3])
     path = tmp_path / "dataset.parquet"
     save_scene(dataset, path)
     desktop.open_paths([path])

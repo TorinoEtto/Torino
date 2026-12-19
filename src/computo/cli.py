@@ -10,11 +10,11 @@ from filelock import FileLock, Timeout
 
 from .cloud_export import export_cloud
 from .compute import FEATURES, Neighborhood, compute_features
-from .conformity import check_conformity
+from .conformity import validate_dataset
 from .derived import OPERATIONS, derive_feature
 from .feature_groups import GROUPS
 from .io import import_cloud
-from .recipe import apply_recipe, create_recipe, engine_change_message, load_recipe, save_recipe
+from .specification import build_dataset, create_dataset_specification, engine_change_message, load_dataset_specification, save_dataset_specification
 from .report import write_report
 from .statistics import DEFAULT_SAMPLE_SIZE, analyze
 from .store import export_features, load_scene, read_metadata, save_scene
@@ -35,7 +35,7 @@ def _parser():
     commands = parser.add_subparsers(dest="command", required=True)
     importer = commands.add_parser("import", help="Import LAS, LAZ, PLY or E57 into Parquet.")
     calculator = commands.add_parser("compute", help="Calculate missing feature columns.")
-    exporter = commands.add_parser("export", help="Export selected cached feature columns.")
+    exporter = commands.add_parser("export", help="Export selected columns from a feature store.")
     inspector = commands.add_parser("inspect", help="Print scene and feature metadata as JSON.")
     for command in (importer, calculator, exporter, inspector):
         command.add_argument("source", type=Path)
@@ -55,33 +55,33 @@ def _parser():
     support.add_argument("--offset-knn", type=int, metavar="K", help="Neighbor count of the offset support plane.")
     exporter.add_argument("--column", action="append", required=True)
 
-    recipe = commands.add_parser("recipe", help="Create a dataset recipe from a computed training scene.")
-    recipe.add_argument("source", type=Path)
-    recipe.add_argument("output", type=Path)
-    recipe.add_argument("--column", action="append", required=True)
-    recipe.add_argument("--attribute", action="append", default=[])
-    recipe.add_argument("--coordinates", action="store_true")
-    recipe.add_argument("--labels", type=Path, help="JSON file with the raw-to-canonical label mappings.")
-    recipe.add_argument("--standardize", action="store_true")
-    apply = commands.add_parser("apply", help="Apply a recipe to a point cloud or feature cache.")
-    apply.add_argument("source", type=Path)
-    apply.add_argument("output", type=Path)
-    apply.add_argument("--recipe", type=Path, required=True)
-    apply.add_argument("--unlabeled", action="store_true")
-    apply.add_argument("--workers", type=int, help="Number of calculation workers.")
-    check = commands.add_parser("check", help="Check a dataset or compare two datasets.")
-    check.add_argument("source", type=Path)
-    check.add_argument("--recipe", type=Path)
-    check.add_argument("--against", type=Path)
-    check.add_argument("--left-geometry", type=Path)
-    check.add_argument("--right-geometry", type=Path)
-    check.add_argument("--shared-frame", action="store_true", help="Confirm matching units and coordinate frame.")
-    check.add_argument("--strict-storage", action="store_true", help="Require the declared floating-point storage types.")
-    check.add_argument("--strict", action="store_true", help="Treat overlap warnings as errors.")
-    check.add_argument("--overlap-tolerance", type=float, default=0.0)
-    check.add_argument("--missing-threshold", type=float, default=.05)
-    check.add_argument("--shift-threshold", type=float, default=.2)
-    cloud = commands.add_parser("export-cloud", help="Export a cached dataset to LAS, LAZ, PLY or E57.")
+    specification = commands.add_parser("spec", help="Create a dataset specification from a computed training scene.")
+    specification.add_argument("source", type=Path)
+    specification.add_argument("output", type=Path)
+    specification.add_argument("--column", action="append", required=True)
+    specification.add_argument("--attribute", action="append", default=[])
+    specification.add_argument("--coordinates", action="store_true")
+    specification.add_argument("--labels", type=Path, help="JSON file with the raw-to-canonical label mappings.")
+    specification.add_argument("--z-score-standardisation", action="store_true")
+    build = commands.add_parser("build", help="Build a dataset from a specification.")
+    build.add_argument("source", type=Path)
+    build.add_argument("output", type=Path)
+    build.add_argument("--specification", type=Path, required=True)
+    build.add_argument("--unlabeled", action="store_true")
+    build.add_argument("--workers", type=int, help="Number of calculation workers.")
+    validate = commands.add_parser("validate", help="Produce a conformity report for one or two datasets.")
+    validate.add_argument("source", type=Path)
+    validate.add_argument("--specification", type=Path)
+    validate.add_argument("--against", type=Path)
+    validate.add_argument("--left-geometry", type=Path)
+    validate.add_argument("--right-geometry", type=Path)
+    validate.add_argument("--shared-frame", action="store_true", help="Confirm matching units and coordinate frame.")
+    validate.add_argument("--strict-storage", action="store_true", help="Require the declared floating-point storage types.")
+    validate.add_argument("--strict", action="store_true", help="Treat overlap warnings as errors.")
+    validate.add_argument("--overlap-tolerance", type=float, default=0.0)
+    validate.add_argument("--missing-threshold", type=float, default=.05)
+    validate.add_argument("--shift-threshold", type=float, default=.2)
+    cloud = commands.add_parser("export-cloud", help="Export a built dataset to LAS, LAZ, PLY or E57.")
     cloud.add_argument("source", type=Path)
     cloud.add_argument("output", type=Path)
     cloud.add_argument("--geometry", type=Path, help="Source scene if the dataset excludes coordinates.")
@@ -106,7 +106,7 @@ def _parser():
     statistics.add_argument("--column", action="append")
     statistics.add_argument("--label-field", help="Source field for a scene without a canonical label column.")
     statistics.add_argument("--labels", type=Path, help="Raw-to-canonical label mappings.")
-    statistics.add_argument("--recipe", type=Path, help="Use the dataset specification class mapping by default.")
+    statistics.add_argument("--specification", type=Path, help="Use the dataset specification class mapping by default.")
     statistics.add_argument("--unlabeled", action="store_true")
     statistics.add_argument("--class", dest="classes", action="append")
     statistics.add_argument("--ignore-class", action="append", default=[])
@@ -123,12 +123,12 @@ def _scene(path):
     return load_scene(path) if path.suffix.lower() == ".parquet" else import_cloud(path)
 
 
-def _run_check(args):
+def _run_validate(args):
     if args.against is None and (args.left_geometry or args.right_geometry or args.shared_frame
                                  or args.overlap_tolerance):
         raise ValueError("Coordinate-comparison options require --against.")
-    report = check_conformity(
-        load_scene(args.source), load_recipe(args.recipe) if args.recipe else None,
+    report = validate_dataset(
+        load_scene(args.source), load_dataset_specification(args.specification) if args.specification else None,
         against=load_scene(args.against) if args.against else None,
         left_geometry=_scene(args.left_geometry) if args.left_geometry else None,
         right_geometry=_scene(args.right_geometry) if args.right_geometry else None,
@@ -146,7 +146,7 @@ def _run(args):
     same_path = args.source.resolve() == args.output.resolve()
     if same_path and args.command not in ("compute", "derive"):
         raise ValueError("Choose an output path different from the source.")
-    input_options = ("labels", "recipe", "geometry")
+    input_options = ("labels", "specification", "geometry")
     destinations = {args.output.resolve()}
     if args.command == "export-cloud":
         destinations.add(args.output.with_name(args.output.name + ".json").resolve())
@@ -166,19 +166,19 @@ def _run(args):
         }), file=sys.stderr)
         return
     with FileLock(f"{args.output.resolve()}.lock", timeout=10):
-        if args.command == "recipe":
+        if args.command == "spec":
             if args.output.suffix.lower() != ".json":
-                raise ValueError("The recipe filename must end in .json.")
+                raise ValueError("The specification filename must end in .json.")
             label_spec = json.loads(args.labels.read_text(encoding="utf-8")) if args.labels else None
-            recipe = create_recipe(
+            specification = create_dataset_specification(
                 load_scene(args.source), args.column, attributes=args.attribute,
-                coordinates=args.coordinates, labels=label_spec, standardize=args.standardize,
+                coordinates=args.coordinates, labels=label_spec, z_score_standardisation=args.z_score_standardisation,
             )
-            save_recipe(recipe, args.output)
+            save_dataset_specification(specification, args.output)
             return
-        if args.command == "apply":
-            table = apply_recipe(
-                _scene(args.source), load_recipe(args.recipe), unlabeled=args.unlabeled, workers=args.workers,
+        if args.command == "build":
+            table = build_dataset(
+                _scene(args.source), load_dataset_specification(args.specification), unlabeled=args.unlabeled, workers=args.workers,
             )
             save_scene(table, args.output)
             return read_metadata(table)
@@ -215,9 +215,34 @@ def _run(args):
         return read_metadata(table)
 
 
+def _compatibility_arguments(argv):
+    arguments = list(sys.argv[1:] if argv is None else argv)
+    if not arguments:
+        return arguments
+    aliases = {"recipe": "spec", "apply": "build", "check": "validate"}
+    previous = arguments[0]
+    if previous in aliases:
+        arguments[0] = aliases[previous]
+        print(f"Deprecated command {previous!r}. Use {arguments[0]!r}.", file=sys.stderr)
+    options = {
+        "spec": {"--standardize": "--z-score-standardisation"},
+        "build": {"--recipe": "--specification"},
+        "validate": {"--recipe": "--specification"},
+        "analyze": {"--recipe": "--specification"},
+    }.get(arguments[0], {})
+    for index in range(1, len(arguments)):
+        if arguments[index] == "--":
+            break
+        option, separator, value = arguments[index].partition("=")
+        if option in options:
+            print(f"Deprecated option {option!r}. Use {options[option]!r}.", file=sys.stderr)
+            arguments[index] = options[option] + separator + value
+    return arguments
+
+
 def main(argv=None):
     parser = _parser()
-    args = parser.parse_args(argv)
+    args = parser.parse_args(_compatibility_arguments(argv))
     started = perf_counter()
     try:
         if args.command == "convert-text":
@@ -228,8 +253,8 @@ def main(argv=None):
             with FileLock(f"{args.output.resolve()}.lock", timeout=10):
                 convert_text(args.source, args.output, columns, delimiter=delimiter)
             return 0
-        if args.command == "check":
-            return _run_check(args)
+        if args.command == "validate":
+            return _run_validate(args)
         if args.command == "analyze":
             result = analyze(
                 [load_scene(path) for path in args.scenes], args.column,
@@ -238,7 +263,7 @@ def main(argv=None):
                 seed=args.seed, redundancy_threshold=args.redundancy_threshold,
                 group=args.group, cross_correlation=args.cross_correlation,
                 labels=json.loads(args.labels.read_text(encoding="utf-8")) if args.labels else None,
-                recipe=load_recipe(args.recipe) if args.recipe else None,
+                specification=load_dataset_specification(args.specification) if args.specification else None,
             )
             print(write_report(result, args.output))
             return 0
@@ -250,7 +275,7 @@ def main(argv=None):
         print("Operation cancelled.", file=sys.stderr)
         return 130
     if metadata is not None:
-        changes = metadata.get("dataset", {}).get("engine_changes", {}) if args.command == "apply" else {}
+        changes = metadata.get("dataset", {}).get("engine_changes", {}) if args.command == "build" else {}
         print(json.dumps({
             "operation": args.command,
             "source": str(args.source),

@@ -1,8 +1,11 @@
 """Gradients and neighborhood contrasts from untransformed cached columns."""
 
+from collections.abc import Callable, Iterable
 from decimal import Decimal
+from typing import Literal
 
 import numpy as np
+import pyarrow as pa
 from scipy.spatial import cKDTree
 
 from .compute import Neighborhood, _blocks, _knn, _radius, _scale_details, _scene_neighborhood, feature_storage_type
@@ -22,10 +25,10 @@ def _setup(table, operation, columns, neighborhood):
         raise ValueError(f"{operation!r} requires {expected.get(operation, 'a supported number of')} distinct columns.")
     metadata = read_metadata(table)
     if "dataset" in metadata:
-        raise ValueError("Derive features from an untransformed scene or a feature cache.")
+        raise ValueError("Derive features from an untransformed scene or a feature store.")
     cached = metadata["features"]
     if any(name not in cached or name not in table.column_names or "dependencies" in cached[name] for name in columns):
-        raise ValueError("Derivation requires cached base features in the input scene.")
+        raise ValueError("Derivation requires stored base features in the input scene.")
     definitions = [with_group(cached[name]) for name in columns]
     first = definitions[0]
     unscaled = first["neighborhood"] is None
@@ -100,8 +103,38 @@ def _angle_at(normals, indices, row, operation):
     return np.arccos(np.clip((average @ anchor) / norm, 0, 1)) if norm > 1e-14 else np.nan
 
 
-def derive_feature(table, operation, columns, *, neighborhood=None, storage_dtype="float32", progress=None, cancelled=None):
-    """Append a single derived column, preserving its exact dependency definitions."""
+def derive_feature(
+    table: pa.Table, operation: str, columns: Iterable[str], *, neighborhood: Neighborhood | None = None,
+    storage_dtype: Literal["float32", "float64"] = "float32",
+    progress: Callable[[int, int], None] | None = None, cancelled: Callable[[], bool] | None = None,
+) -> pa.Table:
+    """Append a scale gradient, local contrast or normal angle.
+
+    Parameters
+    ----------
+    table : pyarrow.Table
+        Feature store with input columns and coordinates.
+    operation : str
+        Gradient, contrast, normal change or mean normal angle.
+    columns : iterable of str
+        Input column names, in operation order.
+    neighborhood : Neighborhood, optional
+        Required for contrast on unscaled radiometry. Units match the scene.
+    storage_dtype : {"float32", "float64"}
+        Floating-point storage precision.
+    progress, cancelled : callable, optional
+        Receive completed and total rows, or return True to cancel.
+
+    Returns
+    -------
+    pyarrow.Table
+        Feature store with the new column and its dependency definitions.
+
+    Notes
+    -----
+    Normal angles are in radians. Other derived columns retain the input
+    unit. The formulas and neighborhood conventions are in docs/geometry.md.
+    """
     storage_type = feature_storage_type(storage_dtype)
     columns = list(columns)
     name, definition, scale = _setup(table, operation, columns, neighborhood)
@@ -109,7 +142,7 @@ def derive_feature(table, operation, columns, *, neighborhood=None, storage_dtyp
     existing = metadata["features"].get(name)
     if existing is not None:
         if not same_definition(existing, definition) or name not in table.column_names:
-            raise ValueError(f"Cached definition differs for {name!r}.")
+            raise ValueError(f"Stored feature definition differs for {name!r}.")
         if storage_dtype != "float64" or table[name].type == storage_type:
             return table
         table = table.drop([name])

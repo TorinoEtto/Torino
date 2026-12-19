@@ -12,7 +12,7 @@ from filelock import FileLock
 
 from .conformity import matching_geometry
 from .ply_codec import write_vertices
-from .recipe import COORDINATES, _label_classes
+from .specification import COORDINATES, _label_classes
 from .store import atomic_output, read_metadata
 
 
@@ -35,7 +35,7 @@ def _scalar_columns(table, metadata):
             continue
         column = table[name]
         if name == "label" and pa.types.is_string(column.type):
-            labels = metadata.get("dataset", {}).get("recipe", {}).get("labels")
+            labels = metadata.get("dataset", {}).get("dataset_specification", {}).get("labels")
             vocabulary = sorted(_label_classes(labels))
             codes = {label: idx for idx, label in enumerate(vocabulary)}
             values = np.asarray([codes.get(value, -1) for value in column.to_pylist()], dtype=np.int32)
@@ -166,8 +166,23 @@ def _export_e57(path, table, xyz, metadata):
     }
 
 
-def export_cloud(table, output, *, geometry=None):
-    """Write cached values in a point-cloud format and include a hashed JSON sidecar."""
+def export_cloud(table: pa.Table, output: str | Path, *, geometry: pa.Table | None = None) -> dict:
+    """Write a dataset or feature store as a point cloud with a JSON sidecar.
+
+    Parameters
+    ----------
+    table : pyarrow.Table
+        Dataset or feature store to export.
+    output : str or pathlib.Path
+        LAS, LAZ, PLY or E57 destination.
+    geometry : pyarrow.Table, optional
+        Matching source coordinates when XYZ are absent from the model.
+
+    Returns
+    -------
+    dict
+        Export provenance, units, column mappings and omissions.
+    """
     output = Path(output)
     writers = {".las": _export_las, ".laz": _export_las, ".ply": _export_ply, ".e57": _export_e57}
     suffix = output.suffix.lower()
@@ -186,7 +201,7 @@ def export_cloud(table, output, *, geometry=None):
             with staged_cloud.open("rb") as stream:
                 sha256 = file_digest(stream, "sha256").hexdigest()
             manifest = {
-                "torino_export_version": 1,
+                "computo_export_version": 1,
                 "file": output.name, "sha256": sha256, "format": suffix[1:],
                 "scene": metadata, **details,
             }

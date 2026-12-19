@@ -1,11 +1,11 @@
 import numpy as np
 import pytest
 
-from torino_features import (
-    Neighborhood, analyze, apply_recipe, compute_features, create_recipe, derive_feature, import_cloud,
+from computo import (
+    Neighborhood, analyze, build_dataset, compute_features, create_dataset_specification, derive_feature, import_cloud,
 )
-from torino_features.compute import compute_requests
-from torino_features.store import read_metadata
+from computo.compute import compute_requests
+from computo.store import read_metadata
 
 
 def _cloud(tmp_path, points, colors=None):
@@ -58,7 +58,7 @@ def test_raw_radiometry_is_unscaled_and_legacy_aliases_replay(tmp_path, monkeypa
     def reject_spatial_index(*args, **kwargs):
         pytest.fail("Raw feature computation must not build a neighborhood index.")
 
-    monkeypatch.setattr("torino_features.compute.cKDTree", reject_spatial_index)
+    monkeypatch.setattr("computo.compute.cKDTree", reject_spatial_index)
     raw = compute_features(scene, [], ["red_raw", "intensity_raw"])
     assert raw.column_names[-2:] == ["red_raw", "intensity_raw"]
     assert read_metadata(raw)["features"]["red_raw"]["neighborhood"] is None
@@ -66,7 +66,7 @@ def test_raw_radiometry_is_unscaled_and_legacy_aliases_replay(tmp_path, monkeypa
     scales = [Neighborhood("knn", 2), Neighborhood("knn", 3)]
     legacy = compute_requests(scene, [("red_raw", scale, None) for scale in scales])
     names = ["red_raw__knn_2", "red_raw__knn_3"]
-    replayed = apply_recipe(scene, create_recipe(legacy, names))
+    replayed = build_dataset(scene, create_dataset_specification(legacy, names))
     assert replayed.column_names == ["point_id", *names]
     assert all(replayed[name].equals(raw["red_raw"]) for name in names)
     info, = analyze([replayed], unlabeled=True).features
@@ -85,7 +85,7 @@ def test_gradients_angles_and_contrasts_replay_through_recipe(tmp_path):
         cache = derive_feature(cache, operation, ["nx__knn_4", "ny__knn_4", "nz__knn_4"])
         assert cache[f"{operation}__knn_4"].to_pylist() == pytest.approx([0.] * 4)
     columns = [gradient, "normal_mean_angle__knn_4", "number_of_neighbors__knn_3__contrast"]
-    dataset = apply_recipe(scene, create_recipe(cache, columns))
+    dataset = build_dataset(scene, create_dataset_specification(cache, columns))
     assert dataset.column_names == ["point_id", *columns]
     for name in columns:
         assert dataset[name].equals(cache[name])

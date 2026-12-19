@@ -6,9 +6,9 @@ import pyarrow.parquet as pq
 import pye57
 import pytest
 
-from torino_features import Neighborhood, compute_features, import_cloud
-from torino_features.cli import main
-from torino_features.store import read_metadata
+from computo import Neighborhood, compute_features, import_cloud
+from computo.cli import main
+from computo.store import read_metadata
 
 
 def _write_ply(path, points):
@@ -60,7 +60,7 @@ def test_e57_combines_scans_and_preserves_pose_metadata(tmp_path):
 def test_round_trip_exports_cached_columns_in_requested_order(tmp_path, capsys, monkeypatch):
     source = tmp_path / "cloud.ply"
     imported = tmp_path / "imported.parquet"
-    cache = tmp_path / "cache.parquet"
+    cache = tmp_path / "feature-store.parquet"
     selected = tmp_path / "selected.parquet"
     _write_ply(source, [(0, 0, 0), (0.015, 0, 0), (0, 0.02, 0), (1, 1, 1)])
     assert main(["import", str(source), str(imported)]) == 0
@@ -84,7 +84,7 @@ def test_round_trip_exports_cached_columns_in_requested_order(tmp_path, capsys, 
     def unexpected_index(*args, **kwargs):
         pytest.fail("A warm cache and export should not build a spatial index")
 
-    monkeypatch.setattr("torino_features.compute.cKDTree", unexpected_index)
+    monkeypatch.setattr("computo.compute.cKDTree", unexpected_index)
     assert main(["compute", str(cache), str(cache), "--radius", "0.02",
                  "--feature", "number_of_neighbors"]) == 0
     source.unlink()
@@ -128,7 +128,7 @@ def test_covariance_features_and_normals_on_horizontal_square(tmp_path):
 def test_offset_at_larger_support_and_roughness_excluding_query(tmp_path):
     source = tmp_path / "offset.ply"
     imported = tmp_path / "imported.parquet"
-    cache = tmp_path / "cache.parquet"
+    cache = tmp_path / "feature-store.parquet"
     plane = [(x * .02, y * .02, 0) for x in range(-2, 3) for y in range(-2, 3)]
     _write_ply(source, [(0, 0, .03), *plane])
     assert main(["import", str(source), str(imported)]) == 0

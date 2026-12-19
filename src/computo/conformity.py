@@ -4,13 +4,14 @@ from math import isfinite
 import re
 
 import numpy as np
+import pyarrow as pa
 from pyproj import CRS
 from scipy.spatial import cKDTree
 from scipy.stats import ks_2samp
 
-from .recipe import (
+from .specification import (
     COORDINATES, _label_classes, _scalar_token, engine_change_message, matches_engine_migration,
-    positions, sample_indices, validate_recipe,
+    positions, sample_indices, validate_specification,
 )
 from .store import read_metadata
 from .feature_groups import column_group, same_definition, with_group
@@ -21,17 +22,17 @@ def _layout(table):
     return [(field.name, str(field.type)) for field in table.schema]
 
 
-def _expected_layout(recipe):
-    layout = [("point_id", "int64"), *((entry["name"], entry["type"]) for entry in recipe["columns"])]
-    if recipe["labels"] is not None:
+def _expected_layout(specification):
+    layout = [("point_id", "int64"), *((entry["name"], entry["type"]) for entry in specification["columns"])]
+    if specification["labels"] is not None:
         layout.append(("label", "string"))
     return layout
 
 
-def _check_labels(table, recipe, metadata, report):
-    labels = recipe["labels"]
+def _check_labels(table, specification, metadata, report):
+    labels = specification["labels"]
     if labels is None:
-        report["skipped"].append("Class checks: the recipe has no label column.")
+        report["skipped"].append("Class validation: the specification has no label column.")
         return
     if "label" not in table.column_names or str(table["label"].type) != "string":
         return
@@ -39,7 +40,7 @@ def _check_labels(table, recipe, metadata, report):
     if dataset.get("label_mode") == "unlabeled":
         if table["label"].null_count != table.num_rows:
             report["errors"].append("An unlabeled dataset contains non-null labels.")
-        report["skipped"].append("Class checks: the dataset was explicitly applied in unlabeled mode.")
+        report["skipped"].append("Class validation: the dataset was explicitly built in unlabeled mode.")
         return
     if dataset.get("label_mode") != "labeled":
         report["errors"].append("The dataset has no valid label mode.")
@@ -84,42 +85,42 @@ def _comparable_specification(specification, strict_storage):
     }
 
 
-def _check_one(table, recipe, missing_threshold, strict_storage):
+def _check_one(table, specification, missing_threshold, strict_storage):
     metadata = read_metadata(table)
     report = {"scene_id": metadata["scene_id"], "errors": [], "warnings": [], "skipped": []}
     if not table.num_rows:
         report["errors"].append("The dataset is empty.")
-    layout, expected_layout = _layout(table), _expected_layout(recipe)
+    layout, expected_layout = _layout(table), _expected_layout(specification)
     if [name for name, _ in layout] != [name for name, _ in expected_layout] or any(
         actual != expected and (
-            strict_storage or name not in recipe["features"]
+            strict_storage or name not in specification["features"]
             or not all(dtype in ("float", "double") for dtype in (actual, expected))
         ) for (name, actual), (_, expected) in zip(layout, expected_layout)
     ):
         report["errors"].append("Dataset column names, order or types differ from the specification.")
     definitions = metadata.get("features", {})
-    mismatched = definitions.keys() != recipe["features"].keys()
-    for name, expected in recipe["features"].items():
+    mismatched = definitions.keys() != specification["features"].keys()
+    for name, expected in specification["features"].items():
         actual = definitions.get(name)
         if same_definition(actual, expected):
             continue
         if matches_engine_migration(actual, expected):
             report["warnings"].append(engine_change_message(name, {
-                "expected": "jakteristics", "actual": "torino.scipy_ckdtree",
+                "expected": "jakteristics", "actual": "computo.scipy_ckdtree",
             }))
         else:
             mismatched = True
     if mismatched:
-        report["errors"].append("Feature definitions differ from the recipe, including scales or engine.")
-    if recipe["coordinate_unit"] and metadata.get("coordinate_unit") != recipe["coordinate_unit"]:
-        report["errors"].append("Dataset coordinate unit differs from the recipe.")
-    embedded = metadata.get("dataset", {}).get("recipe")
-    if _comparable_specification(embedded, strict_storage) != _comparable_specification(recipe, strict_storage):
-        report["errors"].append("Embedded recipe differs from the expected recipe.")
-    _check_labels(table, recipe, metadata, report)
+        report["errors"].append("Feature definitions differ from the specification, including scales or engine.")
+    if specification["coordinate_unit"] and metadata.get("coordinate_unit") != specification["coordinate_unit"]:
+        report["errors"].append("Dataset coordinate unit differs from the specification.")
+    embedded = metadata.get("dataset", {}).get("dataset_specification")
+    if _comparable_specification(embedded, strict_storage) != _comparable_specification(specification, strict_storage):
+        report["errors"].append("Embedded specification differs from the expected specification.")
+    _check_labels(table, specification, metadata, report)
 
     missing_values = {}
-    for column in recipe["columns"]:
+    for column in specification["columns"]:
         name = column["name"]
         if name not in table.column_names or not str(table[name].type) in ("double", "float", "int8", "int16", "int32", "int64",
                                          "uint8", "uint16", "uint32", "uint64", "bool") or not table.num_rows:
@@ -130,13 +131,13 @@ def _check_one(table, recipe, missing_threshold, strict_storage):
             report["warnings"].append(f"{name} has {fraction:.1%} missing or non-finite values.")
     report["missing_fraction"] = missing_values
 
-    positions_as_inputs = [name for name, _ in _expected_layout(recipe) if name in COORDINATES]
+    positions_as_inputs = [name for name, _ in _expected_layout(specification) if name in COORDINATES]
     if positions_as_inputs:
         report["warnings"].append("Raw coordinates are model inputs. A model may learn locations.")
     radiometric = []
-    for column in recipe["columns"]:
+    for column in specification["columns"]:
         name = column["name"]
-        feature = recipe["features"].get(name)
+        feature = specification["features"].get(name)
         group = with_group(feature)["group"] if feature else column_group(name)
         if group == "radiometric":
             radiometric.append(name)
@@ -148,7 +149,7 @@ def _check_one(table, recipe, missing_threshold, strict_storage):
     spacing = metadata.get("dataset", {}).get("median_point_spacing")
     report["median_point_spacing"] = spacing
     if spacing is not None:
-        for name, feature in recipe["features"].items():
+        for name, feature in specification["features"].items():
             support = feature["parameters"].get("plane_support", feature["neighborhood"])
             scales = (feature["neighborhood"], support) if support != feature["neighborhood"] else (support,)
             for scale in scales:
@@ -229,7 +230,7 @@ def _check_overlap(table, against, report, left_geometry, right_geometry, tolera
                 findings.append(message)
     else:
         findings.append(
-            "Coordinate overlap could not be checked. Apply the current recipe again or supply the source geometries."
+            "Coordinate overlap could not be checked. Build the dataset again from its specification or supply the source geometries."
         )
     if not tolerance:
         return
@@ -263,11 +264,11 @@ def _check_overlap(table, against, report, left_geometry, right_geometry, tolera
     )
 
 
-def _distribution_shift(table, against, recipe, report, threshold):
+def _distribution_shift(table, against, specification, report, threshold):
     result = {}
     left = table.take(sample_indices(table.num_rows))
     right = against.take(sample_indices(against.num_rows))
-    for column in recipe["columns"]:
+    for column in specification["columns"]:
         name = column["name"]
         a, b = (part[name].to_numpy().astype("float64") for part in (left, right))
         a, b = a[np.isfinite(a)], b[np.isfinite(b)]
@@ -280,21 +281,50 @@ def _distribution_shift(table, against, recipe, report, threshold):
     report["distribution_shift"] = result
 
 
-def check_conformity(
-    table, recipe=None, *, against=None, left_geometry=None, right_geometry=None,
-    shared_frame=False, overlap_tolerance=0.0, missing_threshold=.05, shift_threshold=.2, strict=False, strict_storage=False,
-):
-    """Return a structured report. Only errors mark a dataset nonconformant."""
+def validate_dataset(
+    table: pa.Table, specification: dict | None = None, *, against: pa.Table | None = None,
+    left_geometry: pa.Table | None = None, right_geometry: pa.Table | None = None,
+    shared_frame: bool = False, overlap_tolerance: float = 0.0, missing_threshold: float = .05,
+    shift_threshold: float = .2, strict: bool = False, strict_storage: bool = False,
+) -> dict:
+    """Produce a dataset conformity report.
+
+    Parameters
+    ----------
+    table : pyarrow.Table
+        Built dataset to validate.
+    specification : dict, optional
+        Expected dataset specification. Defaults to the embedded specification.
+    against : pyarrow.Table, optional
+        Second dataset for distribution and overlap checks.
+    left_geometry, right_geometry : pyarrow.Table, optional
+        Source geometries when XYZ are unavailable in the datasets.
+    shared_frame : bool
+        Assert common units and coordinate frame for the supplied geometries.
+    overlap_tolerance : float
+        Additional coordinate-distance threshold in common scene units.
+        The exact comparison uses a fixed 0.1 mm quantization grid.
+    missing_threshold, shift_threshold : float
+        Warning thresholds for missing fraction and two-sample KS distance.
+    strict, strict_storage : bool
+        Promote overlap warnings to errors or require exact storage types,
+        respectively.
+
+    Returns
+    -------
+    dict
+        Errors, warnings, skipped checks and comparison results.
+    """
     if not isfinite(overlap_tolerance) or overlap_tolerance < 0:
         raise ValueError("Overlap tolerance must be finite and nonnegative.")
     if not 0 <= missing_threshold <= 1 or not 0 < shift_threshold <= 1:
         raise ValueError("Missingness and shift thresholds must be fractions between zero and one.")
-    if recipe is None:
-        recipe = read_metadata(table).get("dataset", {}).get("recipe")
-    validate_recipe(recipe)
-    report = _check_one(table, recipe, missing_threshold, strict_storage)
+    if specification is None:
+        specification = read_metadata(table).get("dataset", {}).get("dataset_specification")
+    specification = validate_specification(specification)
+    report = _check_one(table, specification, missing_threshold, strict_storage)
     if against is not None:
-        other = _check_one(against, recipe, missing_threshold, strict_storage)
+        other = _check_one(against, specification, missing_threshold, strict_storage)
         report["against"] = other
         spacings = (report["median_point_spacing"], other["median_point_spacing"])
         if all(spacing is not None for spacing in spacings) and max(spacings) > 2 * min(spacings):
@@ -302,9 +332,9 @@ def check_conformity(
                 f"Median point spacing differs by more than a factor of two ({spacings[0]:.6g} vs {spacings[1]:.6g})."
             )
         if report["errors"] or other["errors"]:
-            report["skipped"].append("Distribution comparison requires both datasets to conform to the recipe.")
+            report["skipped"].append("Distribution comparison requires both datasets to conform to the specification.")
         else:
-            _distribution_shift(table, against, recipe, report, shift_threshold)
+            _distribution_shift(table, against, specification, report, shift_threshold)
         _check_overlap(table, against, report, left_geometry, right_geometry, overlap_tolerance, shared_frame, strict)
     report["ok"] = not report["errors"] and not report.get("against", {}).get("errors")
     return report
