@@ -38,8 +38,8 @@ the IDE.
    selected scene in the current session and preserves its files. Save any
    computed cache or applied dataset you want to keep before closing it.
 2. Enter one or more radii or neighbor counts. Use the radius unit that the
-   source coordinates are expressed in. **Engine** defaults to Auto and uses
-   the optional jakteristics engine for eligible radius features when installed.
+   source coordinates are expressed in. Raw color and intensity features
+   such as `red_raw` need no radius or neighbor count and appear once.
    Use **Feature group** to show the geometric or radiometric features.
    Select features and click
    **Compute selected features**. To fit offset at a separate scale, select

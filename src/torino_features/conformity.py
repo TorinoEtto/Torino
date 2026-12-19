@@ -8,7 +8,10 @@ from pyproj import CRS
 from scipy.spatial import cKDTree
 from scipy.stats import ks_2samp
 
-from .recipe import COORDINATES, _label_classes, _scalar_token, positions, sample_indices, validate_recipe
+from .recipe import (
+    COORDINATES, _label_classes, _scalar_token, engine_change_message, matches_engine_migration,
+    positions, sample_indices, validate_recipe,
+)
 from .store import read_metadata
 from .feature_groups import column_group, same_definition, with_group
 from .overlap import STEP_M, matching_rows, read_fingerprint
@@ -76,14 +79,19 @@ def _check_one(table, recipe, missing_threshold):
     if _layout(table) != _expected_layout(recipe):
         report["errors"].append("Dataset column names, order or types differ from the recipe.")
     definitions = metadata.get("features", {})
-    if definitions.keys() != recipe["features"].keys() or any(
-        not same_definition(definitions.get(name), expected) for name, expected in recipe["features"].items()
-    ):
+    mismatched = definitions.keys() != recipe["features"].keys()
+    for name, expected in recipe["features"].items():
+        actual = definitions.get(name)
+        if same_definition(actual, expected):
+            continue
+        if matches_engine_migration(actual, expected):
+            report["warnings"].append(engine_change_message(name, {
+                "expected": "jakteristics", "actual": "torino.scipy_ckdtree",
+            }))
+        else:
+            mismatched = True
+    if mismatched:
         report["errors"].append("Feature definitions differ from the recipe, including scales or engine.")
-        for name, fallback in metadata.get("dataset", {}).get("engine_fallbacks", {}).items():
-            report["errors"].append(
-                f"Engine fallback for {name}: expected {fallback['expected']}, used {fallback['actual']}."
-            )
     if recipe["coordinate_unit"] and metadata.get("coordinate_unit") != recipe["coordinate_unit"]:
         report["errors"].append("Dataset coordinate unit differs from the recipe.")
     if metadata.get("dataset", {}).get("recipe") != recipe:
@@ -123,7 +131,7 @@ def _check_one(table, recipe, missing_threshold):
             support = feature["parameters"].get("plane_support", feature["neighborhood"])
             scales = (feature["neighborhood"], support) if support != feature["neighborhood"] else (support,)
             for scale in scales:
-                if scale["kind"] == "radius" and float(scale["value"]) < spacing:
+                if scale is not None and scale["kind"] == "radius" and float(scale["value"]) < spacing:
                     report["warnings"].append(f"{name}: radius {scale['value']} is below median point spacing.")
     else:
         report["skipped"].append("Point-spacing comparison requires at least two source points.")
@@ -162,7 +170,8 @@ def _shared_frame(left, right, asserted):
     return asserted
 
 
-def _check_overlap(table, against, report, left_geometry, right_geometry, tolerance, shared_frame):
+def _check_overlap(table, against, report, left_geometry, right_geometry, tolerance, shared_frame, strict):
+    findings = report["errors" if strict else "warnings"]
     left, right = read_metadata(table), read_metadata(against)
     same_source = left["source_sha256"] == right["source_sha256"]
     left_ids, right_ids = table["point_id"].to_numpy(), against["point_id"].to_numpy()
@@ -176,7 +185,9 @@ def _check_overlap(table, against, report, left_geometry, right_geometry, tolera
     right_xyz = matching_geometry(against, right_geometry)
     left_hash, right_hash = read_fingerprint(table, left_xyz), read_fingerprint(against, right_xyz)
     exact_rows = np.empty(0, dtype=np.intp)
-    if left_hash is not None and right_hash is not None:
+    exact_available = left_hash is not None and right_hash is not None
+    extra_matches = 0
+    if exact_available:
         exact_rows, matched = matching_rows(left_hash, right_hash)
         report.setdefault("overlap", {}).update({
             "exact": len(exact_rows), "grid_m": STEP_M, "frame_confirmed": confirmed,
@@ -191,19 +202,23 @@ def _check_overlap(table, against, report, left_geometry, right_geometry, tolera
             if confirmed:
                 report["errors"].append(f"Leakage: {message}")
             else:
-                report["warnings"].append(f"Strong possible leakage: {message} The common frame is unverified.")
+                message = f"Strong possible leakage: {message} The common frame is unverified."
+                if tolerance:
+                    message += " Tolerance-based overlap was skipped."
+                findings.append(message)
     else:
-        message = "Coordinate overlap could not be checked. Apply the current recipe again or supply the source geometries."
-        report["warnings"].append(message)
-        report["skipped"].append(message)
-    if not confirmed:
-        message = "Coordinate overlap requires verified matching coordinate units and frame to confirm leakage."
-        report["warnings"].append(message)
-        report["skipped"].append(message)
+        findings.append(
+            "Coordinate overlap could not be checked. Apply the current recipe again or supply the source geometries."
+        )
     if not tolerance:
         return
-    if not confirmed or left_xyz is None or right_xyz is None:
-        report["skipped"].append("Tolerance-based overlap requires XYZ in a verified common frame.")
+    if not confirmed:
+        if not extra_matches:
+            findings.append("Tolerance-based overlap was skipped because the common frame is unverified.")
+        return
+    if left_xyz is None or right_xyz is None:
+        if exact_available:
+            findings.append("Tolerance-based overlap requires XYZ from both source geometries.")
         return
     tree = cKDTree(right_xyz)
     exact = np.zeros(len(left_xyz), dtype=bool)
@@ -221,7 +236,7 @@ def _check_overlap(table, against, report, left_geometry, right_geometry, tolera
                 "distance": float(distances[idx]),
             })
     if total:
-        report["warnings"].append(f"Possible leakage: {total:,} points match within tolerance {tolerance:g}.")
+        findings.append(f"Possible leakage: {total:,} points match within tolerance {tolerance:g}.")
     report.setdefault("overlap", {}).update(
         within_tolerance_excluding_exact=total, nearby_examples=examples, tolerance=tolerance,
     )
@@ -246,7 +261,7 @@ def _distribution_shift(table, against, recipe, report, threshold):
 
 def check_conformity(
     table, recipe=None, *, against=None, left_geometry=None, right_geometry=None,
-    shared_frame=False, overlap_tolerance=0.0, missing_threshold=.05, shift_threshold=.2,
+    shared_frame=False, overlap_tolerance=0.0, missing_threshold=.05, shift_threshold=.2, strict=False,
 ):
     """Return a structured report. Only errors mark a dataset nonconformant."""
     if not isfinite(overlap_tolerance) or overlap_tolerance < 0:
@@ -269,6 +284,6 @@ def check_conformity(
             report["skipped"].append("Distribution comparison requires both datasets to conform to the recipe.")
         else:
             _distribution_shift(table, against, recipe, report, shift_threshold)
-        _check_overlap(table, against, report, left_geometry, right_geometry, overlap_tolerance, shared_frame)
+        _check_overlap(table, against, report, left_geometry, right_geometry, overlap_tolerance, shared_frame, strict)
     report["ok"] = not report["errors"] and not report.get("against", {}).get("errors")
     return report

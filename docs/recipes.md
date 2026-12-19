@@ -73,6 +73,16 @@ for `SanFrancesco_scene09_label1isCrack.ply` can use `label` with 1 = crack and
 0 = intact. The optional `--unlabeled` flag preserves the nullable string label
 column and marks class checks as skipped for that scene.
 
+## Compatibility with Revision 1
+
+Existing Parquet files and JSON recipes remain readable. Applying a recipe
+made with jakteristics recomputes affected features and their dependents with
+Torino. Application and conformity reports record the engine change.
+Reapply the recipe to every split for consistent calculations. Existing
+standardization parameters and column names are preserved. Recipes that
+include legacy scale-suffixed raw radiometric columns also preserve those
+names. Create a new recipe to use the unscaled names such as `red_raw`.
+
 ## Conformity and overlap
 
 `check` uses the embedded recipe unless an explicit `--recipe` is supplied.
@@ -93,8 +103,10 @@ Model columns and the visible Parquet schema are unaffected. Fingerprints cost
 16 bytes per point. Rows within the same quantization cell are treated as
 matches. Undeclared coordinate units are interpreted as metres for this
 screening step. A match is a leakage error in a confirmed shared frame and a
-strong warning otherwise. A warning remains if the frame is unverified even
-when no matches are found.
+strong warning otherwise. An unverified common frame is reported once, when
+exact matches are found or the frame prevents a requested tolerance check.
+Use `--strict` to promote overlap warnings to errors and return exit status 1.
+Other warnings still use their usual severity.
 
 Use `torino-features import INPUT SCENE.parquet --coordinate-unit m
 --coordinate-frame gravina-local` for two inputs with a known common local
@@ -144,11 +156,22 @@ the input has no declared unit, set it at import with
 The two-feature recipe above produced conformant datasets for MiniLille
 (756,139 points) and unlabeled MiniDijon (950,869 points) with equal column
 layouts. The report identified the expected absence of pedestrians in MiniLille
-and a surface-variation distribution warning (KS distance 0.377). Coordinate
-overlap was skipped for this pair because a shared frame was not asserted.
+and a surface-variation distribution warning (KS distance 0.377). The
+original comparison did not assert a shared coordinate frame.
 A separate synthetic overlap check detected both exact matches and points
 within a tolerance.
 
 Applying the Gravina scene override produced 2,442 crack points in scene 05
 and 8,102 in scene 09, matching the package documentation despite the reversed
 label convention.
+
+
+On the Gravina Scene 05 and 11 Parquet datasets (14,582 and 39,328 points),
+the 0.1 mm check found zero coincident coordinates and produced no common-frame
+warning. Comparing a separately saved every-other-point subset of Scene 05,
+with both LAS files moved out of their original paths, identified 7,291
+coincident points. The report warned once about the unverified frame and
+returned exit status 1 with `--strict`. A Revision 1 recipe recomputed two
+planarity columns with Torino on each scene, and the analysis showed each
+of the seven raw radiometric features once at radii of 0.03 m and 0.04 m
+used for the neighborhood features.

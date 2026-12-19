@@ -28,6 +28,9 @@ for _channel, _unit in {**COLOR_UNITS, "intensity": "source_intensity"}.items():
         LOCAL_FEATURES[f"{_channel}_{_statistic}"] = LocalSpec(_unit, "attribute", _convention)
 
 
+RAW_RADIOMETRIC_FEATURES = frozenset(name for name in LOCAL_FEATURES if name.endswith("_raw"))
+
+
 def _attribute(table, aliases):
     field = next((name for name in aliases if name in table.column_names), None)
     if field is None:
@@ -142,9 +145,9 @@ def evaluate_local(features, neighborhood, points, start, neighbors, normals, at
         if family == "attribute":
             channel, statistic = name.rsplit("_", 1)
             values = attributes[channel]
-            outputs[name] = (values[start:start + len(neighbors)] if statistic == "raw" else np.asarray([
+            outputs[name] = np.asarray([
                 _attribute_summary(values[indices], statistic, channel == "hue") for indices in neighbors
-            ]))
+            ])
         elif family == "height":
             statistic = np.ptp if name == "z_range" else np.std
             outputs[name] = np.asarray([statistic(points[indices, 2]) for indices in neighbors])

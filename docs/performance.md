@@ -32,20 +32,3 @@ The benchmark writes its synthetic point cloud and Parquet outputs into a
 temporary directory. The exact settings and timings from the reference run
 are in [benchmark-linux.json](benchmark-linux.json). This performance check is
 separate from reproduction of the historical Gravina experiment.
-
-## Optional radius engine on scene 11
-
-Both paths processed 39,328 points, four radii (0.02, 0.03, 0.04 and 0.06 m)
-and 15 columns on the same Linux machine. The mixed run also used kNN 32.
-Timings below cover computation in memory.
-
-| Calculation | Torino | jakteristics where supported |
-| --- | ---: | ---: |
-| 14 radius covariance or normal descriptors | 6.34 s | 1.80 s |
-| 15 columns, four radii and kNN 32 | 7.40 s | 5.54 s |
-
-The mixed workload retains the Torino backend for kNN and neighbor counts.
-These are measurements for scene 11, with the largest benefit in the
-radius-only workload. See the [engine definitions](engines.md),
-[full numerical comparison](engine-comparison-scene11.csv) and
-[machine-readable timings](engine-timings-scene11.json).

@@ -25,14 +25,14 @@ def test_groups_sampling_and_ranked_identity_in_report(tmp_path):
     a = _scene(tmp_path / "a" / "scene.ply", 0)
     b = _scene(tmp_path / "b" / "scene.ply", 10)
     geo = ["anisotropy", "sphericity", "offset"]
-    columns = ["anisotropy__knn_6", "sphericity__knn_6", "offset__radius_4_m", "red_raw__knn_6"]
+    columns = ["anisotropy__knn_6", "sphericity__knn_6", "offset__radius_4_m", "red_raw"]
     mapped = {"field": "class", "mapping": [{"value": 0, "class": "crack"}, {"value": 1, "class": "intact"}]}
     scales = [Neighborhood("knn", 6)]
     support = Neighborhood("radius", "4", "m")
     first = compute_features(a, scales, geo, offset_support=support, group="geometric")
     first = compute_features(first, scales, ["red_raw"], group="radiometric")
-    first = derive_feature(first, "contrast", ["red_raw__knn_6"])
-    assert read_metadata(first)["features"]["red_raw__knn_6__contrast"]["group"] == "radiometric"
+    first = derive_feature(first, "contrast", ["red_raw"], neighborhood=scales[0])
+    assert read_metadata(first)["features"]["red_raw__contrast__knn_6"]["group"] == "radiometric"
     recipe = create_recipe(first, columns, labels=mapped)
     assert recipe["recipe_version"] == 2
     assert [entry["group"] for entry in recipe["columns"]] == ["geometric"] * 3 + ["radiometric"]
@@ -56,11 +56,13 @@ def test_groups_sampling_and_ranked_identity_in_report(tmp_path):
     assert "crack vs intact" in html
     assert (output / "geometric-correlation.svg").is_file()
     assert (output / "radiometric-auc-heatmap.svg").is_file()
+    assert "Unscaled" in html
+    assert not (output / "radiometric-auc-curves.svg").exists()
     with (output / "separability.csv").open(newline="", encoding="utf-8") as stream:
         comparisons = list(csv.DictReader(stream))
     assert {row["scene_name"] for row in comparisons if row["scope"] == "scene"} == {"scene.ply", "scene.ply (2)"}
     assert all(":" in row["scene"] for row in comparisons if row["scope"] == "scene")
 
     only_rgb = analyze([left, right], group="radiometric")
-    assert [info["column"] for info in only_rgb.features] == ["red_raw__knn_6"]
+    assert [info["column"] for info in only_rgb.features] == ["red_raw"]
     assert not only_rgb.tables["cross_correlations"]

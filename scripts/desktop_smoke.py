@@ -7,12 +7,12 @@ import traceback
 
 import laspy
 import numpy as np
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QApplication
 
 from torino_features.desktop_window import MainWindow
 from torino_features.recipe import apply_recipe, create_recipe
-from torino_features.store import save_scene
+from torino_features.store import read_metadata, save_scene
 
 VIEW_FEATURES = ("planarity__radius_0p02_m", "planarity__radius_0p03_m")
 
@@ -58,6 +58,9 @@ def _exercise(scene, capture, dataset_path):
                 assert window.current_scene().table.num_rows > 0
                 state = "computing"
                 window.unit.setText("m")
+                if "attr__red" in window.current_scene().table.column_names:
+                    item, = window.local_features.findItems("red_raw", Qt.MatchFlag.MatchExactly)
+                    item.setCheckState(Qt.CheckState.Checked)
                 window.compute_button.click()
             elif state == "computing":
                 views = window.views
@@ -65,6 +68,10 @@ def _exercise(scene, capture, dataset_path):
                     selector = views.selectors[index]
                     assert selector.findText(name) >= 0
                     selector.setCurrentText(name)
+                table = window.current_scene().table
+                if "attr__red" in table.column_names:
+                    assert read_metadata(table)["features"]["red_raw"]["neighborhood"] is None
+                    assert views.selectors[0].findText("red_raw") >= 0
                 a, b = [renderer.camera for renderer in views.plotter.renderers]
                 assert a is b, "The renderers must share a camera."
                 views._fit()

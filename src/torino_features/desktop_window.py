@@ -16,12 +16,14 @@ from PySide6.QtWidgets import (
 )
 
 from .cloud_export import export_cloud
-from .compute import ENGINE_CHOICES, FEATURES, Neighborhood, compute_features, fast_engine_available
+from .compute import FEATURES, Neighborhood, compute_features
 from .conformity import check_conformity, matching_geometry
 from .derived import OPERATIONS, derive_feature
 from .feature_groups import GROUPS, feature_group
 from .io import import_cloud
-from .recipe import COORDINATES, _requires_fast, apply_recipe, create_recipe, load_recipe, save_recipe, validate_recipe
+from .recipe import (
+    COORDINATES, apply_recipe, create_recipe, engine_change_message, load_recipe, save_recipe, validate_recipe,
+)
 from .report import write_report
 from .statistics import analyze
 from .store import load_scene, read_metadata, save_scene, write_metadata
@@ -256,8 +258,6 @@ class MainWindow(QMainWindow):
         self.knn.setPlaceholderText("12, 24")
         self.unit = QLineEdit()
         self.unit.setPlaceholderText("Source coordinate unit")
-        self.engine = QComboBox()
-        self.engine.addItems(ENGINE_CHOICES)
         self.offset = QLineEdit()
         self.offset.setPlaceholderText("Optional radius or k:32")
         self.compute_button = QPushButton("Compute selected features")
@@ -277,7 +277,6 @@ class MainWindow(QMainWindow):
         form.addRow("Radii", self.radii)
         form.addRow("Neighbors (k)", self.knn)
         form.addRow("Radius unit", self.unit)
-        form.addRow("Engine", self.engine)
         form.addRow("Offset support", self.offset)
         left.addLayout(form)
         left.addWidget(QLabel("Features"))
@@ -358,7 +357,7 @@ class MainWindow(QMainWindow):
         self.remove_scene_button.setEnabled(active)
         self.open_action.setEnabled(available)
         self.label_field.setEnabled(active)
-        for widget in (self.radii, self.knn, self.unit, self.offset, self.engine, self.feature_group, self.local_features):
+        for widget in (self.radii, self.knn, self.unit, self.offset, self.feature_group, self.local_features):
             widget.setEnabled(active)
         self.compute_button.setEnabled(active and all(axis in scene.table.column_names for axis in ("x", "y", "z"))
                                        and scene.dataset is not scene.table)
@@ -555,16 +554,14 @@ class MainWindow(QMainWindow):
             if support_text:
                 support = (Neighborhood("knn", int(support_text[2:])) if support_text.startswith("k:")
                            else Neighborhood("radius", support_text, unit))
-            if not scales or not selected:
-                raise ValueError("Select at least one feature and enter a radius or neighbor count.")
+            if not selected:
+                raise ValueError("Select at least one feature.")
         except ValueError as error:
             QMessageBox.warning(self, "Invalid calculation settings", str(error))
             return
 
-        engine = self.engine.currentText()
-
         def compute(progress, cancelled):
-            return compute_features(scene.table, scales, selected, offset_support=support, engine=engine,
+            return compute_features(scene.table, scales, selected, offset_support=support,
                                     progress=progress, cancelled=cancelled)
 
         def completed(table):
@@ -592,12 +589,26 @@ class MainWindow(QMainWindow):
                 return
             columns.append(column)
 
+        neighborhood = None
+        if operation == "contrast" and read_metadata(scene.table)["features"][columns[0]]["neighborhood"] is None:
+            value, accepted = QInputDialog.getText(self, "Derive feature", "Neighborhood radius or k:32")
+            if not accepted:
+                return
+            try:
+                value = value.strip()
+                unit = self.unit.text().strip() or None
+                neighborhood = (Neighborhood("knn", int(value[2:])) if value.startswith("k:")
+                                else Neighborhood("radius", value, unit))
+            except ValueError as error:
+                QMessageBox.warning(self, "Invalid neighborhood", str(error))
+                return
+
         def completed(table):
             scene.table = table
             self._refresh_scene(reset_camera=False)
 
         self._start("Deriving feature…", lambda progress, cancelled: derive_feature(
-            scene.table, operation, columns, progress=progress, cancelled=cancelled,
+            scene.table, operation, columns, neighborhood=neighborhood, progress=progress, cancelled=cancelled,
         ), completed)
 
     def _destination(self, title, filename, filters, default_suffix):
@@ -652,17 +663,6 @@ class MainWindow(QMainWindow):
         except (OSError, ValueError, KeyError) as error:
             QMessageBox.warning(self, "Invalid dataset specification", str(error))
             return
-        allow_fallback = False
-        if any(map(_requires_fast, recipe["features"].values())) and not fast_engine_available():
-            allow_fallback = QMessageBox.question(
-                self, "jakteristics unavailable",
-                "This specification requires jakteristics. Use Torino for this run? "
-                "Conformity checks will report a different engine.",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No,
-            ) == QMessageBox.StandardButton.Yes
-            if not allow_fallback:
-                return
         modes = ["Use the specified class mapping", "Apply as unlabeled"]
         index = 0 if scene.label_field or recipe["labels"] is None else 1
         mode, accepted = QInputDialog.getItem(self, "Apply dataset specification", "Labels", modes, index, False)
@@ -671,8 +671,14 @@ class MainWindow(QMainWindow):
                 scene.dataset = dataset
                 self._refresh_scene(reset_camera=False)
 
+                changes = read_metadata(dataset)["dataset"].get("engine_changes", {})
+                if changes:
+                    QMessageBox.information(self, "Calculation engine changed", "\n".join(
+                        engine_change_message(name, change) for name, change in changes.items()
+                    ))
+
             self._start("Applying dataset specification…", lambda progress, cancelled: apply_recipe(
-                scene.table, recipe, unlabeled=mode == modes[1], allow_engine_fallback=allow_fallback,
+                scene.table, recipe, unlabeled=mode == modes[1],
                 progress=progress, cancelled=cancelled,
             ), applied)
 

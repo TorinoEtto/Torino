@@ -4,7 +4,6 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from math import isfinite
-import os
 from typing import Literal
 
 import numpy as np
@@ -13,39 +12,11 @@ import scipy
 from scipy.spatial import cKDTree
 
 from .feature_groups import GROUPS, feature_group, same_definition
-from .local_features import LOCAL_FEATURES, evaluate_local, load_attributes
+from .local_features import LOCAL_FEATURES, RAW_RADIOMETRIC_FEATURES, evaluate_local, load_attributes
 from .store import read_metadata, write_metadata
 
 ENGINE_VERSION = "1"
 REFERENCE_ENGINE = "torino.scipy_ckdtree"
-FAST_ENGINE = "jakteristics"
-ENGINE_CHOICES = ("auto", "torino", FAST_ENGINE)
-FAST_CAP = 50_000
-FAST_FEATURES = {
-    "eigenvalue_sum", "eigenvalue_1", "eigenvalue_2", "eigenvalue_3",
-    "omnivariance", "eigenentropy", "anisotropy", "linearity", "planarity",
-    "pca1", "pca2", "surface_variation", "sphericity", "verticality", "nx", "ny", "nz",
-}
-
-
-def _jakteristics():
-    try:
-        import jakteristics
-    except (ImportError, OSError):
-        return None
-    return jakteristics
-
-
-def fast_engine_available():
-    return _jakteristics() is not None
-
-
-def require_fast_engine():
-    module = _jakteristics()
-    if module is None:
-        raise ValueError("This operation requires jakteristics. Install Torino with the [fast] extra.")
-    return module
-
 BLOCK_SIZE = 256
 NEIGHBOR_BUDGET = 250_000
 
@@ -173,7 +144,7 @@ def _details(feature, neighborhood, support):
         "group": feature_group(feature),
         "feature_version": 1,
         "unit": definition.unit,
-        "neighborhood": _scale_details(neighborhood),
+        "neighborhood": _scale_details(neighborhood) if neighborhood is not None else None,
         "engine": REFERENCE_ENGINE,
         "engine_version": ENGINE_VERSION,
         "versions": {"numpy": np.__version__, "scipy": scipy.__version__},
@@ -234,49 +205,6 @@ def _geometry(points, queries, neighborhoods, *, normals_required):
     return Geometry(eigenvalues, normals, offsets)
 
 
-def _fast_geometry(module, fast_tree, reference_tree, points, radius, normals_required, cancelled):
-    names = ["eigenvalue1", "eigenvalue2", "eigenvalue3", "number_of_neighbors"]
-    if normals_required:
-        names += ["eigenvector3x", "eigenvector3y", "eigenvector3z"]
-    values = module.compute_features(
-        points, radius, kdtree=fast_tree, max_k_neighbors=FAST_CAP,
-        num_threads=min(os.cpu_count() or 1, 4), feature_names=names,
-    ).astype(np.float64)
-    counts = np.nan_to_num(values[:, 3], nan=0).astype(np.int64)
-    if np.any(counts > FAST_CAP):
-        raise ValueError(f"A radius neighborhood exceeded jakteristics' {FAST_CAP:,}-point limit. Use engine=torino.")
-    # Convert sample covariance to the population covariance used by Torino.
-    factor = np.divide(counts - 1, counts, out=np.zeros(len(counts)), where=counts > 1)
-    eigenvalues = np.maximum(values[:, :3] * factor[:, None], 0)
-    if not normals_required:
-        return Geometry(eigenvalues), counts
-    normals = values[:, 4:7]
-    norm = np.linalg.norm(normals, axis=1)
-    orientation = normals[np.arange(len(normals)), np.argmax(np.abs(normals), axis=1)]
-    normals = np.divide(
-        normals * np.where(orientation < 0, -1, 1)[:, None], norm[:, None],
-        out=np.full_like(normals, np.nan), where=norm[:, None] > 0,
-    )
-    # The upstream eigensolver associates eigenvectors within an absolute
-    # 1e-5 gap in sample covariance. Repair these normals with the reference fit.
-    gap = values[:, 1] - values[:, 2]
-    repair = np.flatnonzero((counts >= 3) & ((gap < 1.01e-5) | ~np.isfinite(normals).all(axis=1)))
-    if len(repair):
-        tree = reference_tree()  # Built lazily and reused across scales.
-        for index in range(0, len(repair), BLOCK_SIZE):
-            if cancelled is not None and cancelled():
-                raise InterruptedError("Feature computation cancelled.")
-            rows = repair[index:index + BLOCK_SIZE]
-            queries = points[rows]
-            neighbors = tree.query_ball_point(queries, np.nextafter(radius, np.inf), return_sorted=True)
-            selected = []
-            for point, items in zip(queries, neighbors):
-                items = np.asarray(items, dtype=np.intp)
-                selected.append(items[np.linalg.norm(points[items] - point, axis=1) <= radius])
-            normals[rows] = _geometry(points, queries, selected, normals_required=True).normals
-    return Geometry(eigenvalues, normals), counts
-
-
 def _knn(tree, points, point_ids, start, end, size):
     size = min(size, len(points))
     if size == 1:
@@ -332,7 +260,7 @@ def _scene_neighborhood(neighborhood, unit):
 
 
 def compute_features(
-    table, neighborhoods, features=None, *, offset_support=None, engine="auto", group=None,
+    table, neighborhoods, features=None, *, offset_support=None, group=None,
     progress=None, cancelled=None,
 ):
     """Compute missing columns, fitting offset planes at an optional separate scale."""
@@ -342,12 +270,14 @@ def compute_features(
         features = [name for name in FEATURES if group is not None and feature_group(name) == group]
     features = list(dict.fromkeys(features))
     neighborhoods = list(neighborhoods)
-    if engine not in ENGINE_CHOICES:
-        raise ValueError(f"Unknown calculation engine {engine!r}.")
-    if engine == FAST_ENGINE:
-        require_fast_engine()
-    if not features or not neighborhoods:
-        raise ValueError("Choose at least one feature and one neighborhood.")
+    if not features:
+        raise ValueError("Choose at least one feature.")
+    scaled = [
+        feature for feature in features
+        if feature not in RAW_RADIOMETRIC_FEATURES and not (feature == "offset" and offset_support is not None)
+    ]
+    if scaled and not neighborhoods:
+        raise ValueError("Choose at least one neighborhood for scale-dependent features.")
     unknown = set(features) - FEATURES.keys()
     if unknown:
         raise ValueError(f"Unknown features: {', '.join(sorted(unknown))}.")
@@ -355,23 +285,24 @@ def compute_features(
         raise ValueError(f"Choose features in the {group} group.")
     if offset_support is not None and "offset" not in features:
         raise ValueError("An offset support neighborhood requires the offset feature.")
-    requests = [
-        (feature, neighborhood, None, engine)
-        for neighborhood in neighborhoods for feature in features
-        if feature != "offset" or offset_support is None
-    ]
+    requests = [(feature, neighborhood, None) for neighborhood in neighborhoods for feature in scaled]
+    requests.extend((feature, None, None) for feature in features if feature in RAW_RADIOMETRIC_FEATURES)
     if offset_support is not None:
         if offset_support.kind == "radius" and offset_support.unit is None:
             units = {scale.unit for scale in neighborhoods if scale.kind == "radius" and scale.unit}
             if len(units) > 1:
                 raise ValueError("Declare the unit for the fixed offset radius.")
             offset_support = Neighborhood("radius", offset_support.value, next(iter(units), None))
-        requests.append(("offset", offset_support, None, engine))
+        requests.append(("offset", offset_support, None))
     return compute_requests(table, requests, progress=progress, cancelled=cancelled)
 
 
-def describe_request(feature, neighborhood, offset_support, unit, engine="torino"):
+def describe_request(feature, neighborhood, offset_support, unit):
     """Resolve a feature request to its canonical name, definition and support."""
+    if neighborhood is None:
+        if feature not in RAW_RADIOMETRIC_FEATURES or offset_support is not None:
+            raise ValueError(f"{feature} requires a neighborhood.")
+        return feature, _details(feature, None, None), None
     neighborhood = _scene_neighborhood(neighborhood, unit)
     support = neighborhood
     name = f"{feature}__{neighborhood.suffix}"
@@ -381,33 +312,23 @@ def describe_request(feature, neighborhood, offset_support, unit, engine="torino
         support = _scene_neighborhood(offset_support, unit or neighborhood.unit)
         if support != neighborhood:
             name += f"__support_{support.suffix}"
-    definition = _details(feature, neighborhood, support)
-    if feature in FAST_FEATURES and neighborhood.kind == "radius" and engine != "torino":
-        module = require_fast_engine() if engine == FAST_ENGINE else _jakteristics()
-        if module is not None:
-            definition["engine"] = FAST_ENGINE
-            definition["engine_version"] = module.__version__
-            definition["parameters"].update(adapter_version=1, neighbor_cap=FAST_CAP)
-            if FEATURES[feature].requires_normals:
-                definition["parameters"]["normal_repair"] = "reference_fit_for_close_eigenvalues"
-    return name, definition, support
+    return name, _details(feature, neighborhood, support), support
 
 
 def compute_requests(table, requests, *, progress=None, cancelled=None):
     """Compute a selection of individual feature and scale pairs with one index."""
     metadata = read_metadata(table)
     unit = metadata["coordinate_unit"]
-    missing, fast = {}, {}
+    missing, raw = {}, {}
     output_order = []
-    for feature, neighborhood, support, engine in requests:
-        name, definition, support = describe_request(feature, neighborhood, support, unit, engine)
+    for feature, neighborhood, support in requests:
+        name, definition, support = describe_request(feature, neighborhood, support, unit)
         cached = metadata["features"].get(name)
         if cached is not None:
             if not same_definition(cached, definition) or name not in table.column_names:
                 raise ValueError(f"Cached definition differs for {name}. Compute from the imported scene.")
             continue
-        groups = fast if definition["engine"] == FAST_ENGINE else missing
-        support_columns = groups.setdefault(support, {})
+        support_columns = raw if feature in RAW_RADIOMETRIC_FEATURES else missing.setdefault(support, {})
         if name not in support_columns:
             output_order.append((name, definition))
             support_columns[name] = definition
@@ -416,50 +337,30 @@ def compute_requests(table, requests, *, progress=None, cancelled=None):
     if cancelled is not None and cancelled():
         raise InterruptedError("Feature computation cancelled.")
 
-    points = np.column_stack([table[axis].to_numpy() for axis in ("x", "y", "z")])
-    point_ids = table["point_id"].to_numpy()
-    points -= points[0]
-    tree = None
-
-    def reference_tree():
-        nonlocal tree
-        if tree is None:
-            tree = cKDTree(points)
-        return tree
-
-    total = len(points) * (len(fast) + bool(missing))
-    completed = 0
-    outputs = {}
-    if fast:
-        module = require_fast_engine()
-        fast_tree = module.cKDTree(points)
-        for scale, columns in fast.items():
-            if cancelled is not None and cancelled():
-                raise InterruptedError("Feature computation cancelled.")
-            names = [definition["feature"] for definition in columns.values()]
-            geometry, counts = _fast_geometry(
-                module, fast_tree, reference_tree, points, float(scale.value),
-                any(FEATURES[name].requires_normals for name in names), cancelled,
-            )
-            for name, definition in columns.items():
-                spec = FEATURES[definition["feature"]]
-                values = spec.evaluate(geometry, counts)
-                values[counts < spec.minimum_neighbors] = np.nan
-                outputs[name] = values
-            completed += len(points)
-            if progress is not None:
-                progress(completed, total)
-
     attributes = load_attributes(table, {
         definition["feature"] for _, definition in output_order
         if definition["feature"] in LOCAL_FEATURES
     })
-    radii = [float(item.value) for item in missing if item.kind == "radius"]
-    largest_k = max((item.value for item in missing if item.kind == "knn"), default=0)
-    for name, definition in output_order:
-        if name not in outputs:
-            outputs[name] = np.empty(len(points), dtype=definition["dtype"])
-    blocks = _blocks(reference_tree(), points, max(radii, default=0), largest_k) if missing else ()
+    outputs = {
+        name: attributes[definition["feature"].removesuffix("_raw")] for name, definition in raw.items()
+    }
+    total = table.num_rows
+    if missing:
+        points = np.column_stack([table[axis].to_numpy() for axis in ("x", "y", "z")])
+        point_ids = table["point_id"].to_numpy()
+        if total:
+            points -= points[0]
+        tree = cKDTree(points)
+        radii = [float(item.value) for item in missing if item.kind == "radius"]
+        largest_k = max((item.value for item in missing if item.kind == "knn"), default=0)
+        for columns in missing.values():
+            for name, definition in columns.items():
+                outputs[name] = np.empty(total, dtype=definition["dtype"])
+        blocks = _blocks(tree, points, max(radii, default=0), largest_k)
+    else:
+        blocks = ()
+        if progress is not None:
+            progress(total, total)
     for start, end in blocks:
         if cancelled is not None and cancelled():
             raise InterruptedError("Feature computation cancelled.")
@@ -500,7 +401,7 @@ def compute_requests(table, requests, *, progress=None, cancelled=None):
                 if minimum > 1:
                     output_block[counts < minimum] = np.nan
         if progress is not None:
-            progress(completed + end, total)
+            progress(end, total)
 
     if cancelled is not None and cancelled():
         raise InterruptedError("Feature computation cancelled.")

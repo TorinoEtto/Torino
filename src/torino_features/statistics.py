@@ -9,6 +9,7 @@ import numpy as np
 import pyarrow as pa
 from scipy.stats import ConstantInputWarning, mannwhitneyu, spearmanr
 
+from .local_features import RAW_RADIOMETRIC_FEATURES
 from .recipe import _encode_labels, _field, _label_classes, _label_spec, _scalar_token, class_raw_values
 from .store import read_metadata
 from .feature_groups import GROUPS, same_definition, with_group
@@ -256,7 +257,7 @@ def _rank(rows, feature_info, aliases):
         rank_all[contrast] = rank_all.get(contrast, 0) + int(valid)
         row["rank"] = rank_all[contrast] if valid else None
         key = (*contrast, row["feature"])
-        row["best_scale"] = valid and key not in best
+        row["best_scale"] = valid and feature_info[row["column"]]["neighborhood"] is not None and key not in best
         if valid:
             best.add(key)
     return result
@@ -315,7 +316,7 @@ def _scene_names(metadata):
 def _identities(info):
     by_scale = {}
     for name, spec in info.items():
-        if spec["standardization"] is None:
+        if spec["standardization"] is None and spec["neighborhood"] is not None:
             scale = spec["neighborhood"]
             key = (scale["kind"], scale["value"], scale["unit"])
             by_scale.setdefault(key, {})[spec["feature"]] = name
@@ -328,19 +329,15 @@ def _identities(info):
                 }
 
 
-def _unique_offsets(names, definitions, metadata):
+def _unique_columns(names, info):
     seen = set()
     for name in names:
-        spec = definitions.get(name, {})
-        if spec.get("feature") == "offset":
-            # Legacy columns with different target scales used the same fitted plane.
-            signature = {key: value for key, value in with_group(spec).items() if key != "neighborhood"}
-            transforms = [
-                next((entry.get("standardization") for entry in meta.get("dataset", {}).get("recipe", {}).get("columns", [])
-                      if entry["name"] == name), None)
-                for meta in metadata
-            ]
-            key = json.dumps([signature, transforms], sort_keys=True)
+        spec = info[name]
+        feature = spec["feature"]
+        if feature == "offset" or feature in RAW_RADIOMETRIC_FEATURES:
+            # Legacy raw columns repeat the value and legacy fixed offsets repeat the plane.
+            signature = {key: value for key, value in spec.items() if key not in {"neighborhood", "column"}}
+            key = json.dumps(signature, sort_keys=True)
             if key in seen:
                 continue
             seen.add(key)
@@ -391,7 +388,9 @@ def analyze(
         if any(value != transforms[0] for value in transforms[1:]):
             raise ValueError(f"Column {name!r} has different standardization between scenes.")
         info[name] = {"column": name, **with_group(definitions[name]), "standardization": transforms[0]}
-    names = list(_unique_offsets(names, definitions, metadata))
+        if info[name]["feature"] in RAW_RADIOMETRIC_FEATURES:
+            info[name]["neighborhood"] = None
+    names = list(_unique_columns(names, info))
     info = {name: info[name] for name in names}
     mapping = labels if labels is not None else (recipe or {}).get("labels")
     _label_classes(mapping)
@@ -462,7 +461,7 @@ def analyze(
             target.append({
                 **prefix, "left": left, "right": right, "valid_n": rows, "rho": rho,
                 "same_feature": info[left]["feature"] == info[right]["feature"],
-                "same_scale": info[left]["neighborhood"] == info[right]["neighborhood"],
+                "same_scale": info[left]["neighborhood"] is not None and info[left]["neighborhood"] == info[right]["neighborhood"],
             })
         correlations.extend(edges)
         redundancy.extend({**prefix, **row} for row in _redundancy(names, edges, redundancy_threshold))

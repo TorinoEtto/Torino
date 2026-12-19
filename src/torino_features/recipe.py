@@ -8,7 +8,7 @@ import pyarrow as pa
 import pyarrow.compute as pc
 from scipy.spatial import cKDTree
 
-from .compute import FAST_ENGINE, Neighborhood, compute_requests, describe_request, fast_engine_available
+from .compute import REFERENCE_ENGINE, Neighborhood, compute_requests, describe_request
 from .derived import derive_feature
 from .overlap import attach_fingerprint
 from .feature_groups import column_group, same_definition, with_group
@@ -92,7 +92,7 @@ def _column_type(table, name):
 def _feature_request(definition):
     support = definition["parameters"].get("plane_support") if definition["feature"] == "offset" else None
     return (
-        definition["feature"], Neighborhood(**definition["neighborhood"]),
+        definition["feature"], Neighborhood(**definition["neighborhood"]) if definition["neighborhood"] else None,
         Neighborhood(**support) if support else None,
     )
 
@@ -173,7 +173,7 @@ def create_recipe(table, features, *, attributes=(), coordinates=False, labels=N
 
     units = {metadata.get("coordinate_unit")}
     for definition in definitions.values():
-        units.add(definition["neighborhood"]["unit"])
+        units.add((definition["neighborhood"] or {}).get("unit"))
         units.add(definition["parameters"].get("plane_support", {}).get("unit"))
     units.discard(None)
     if len(units) > 1:
@@ -241,13 +241,46 @@ def point_spacing(table):
     return float(np.median(distances[:, 1]))
 
 
-def _requires_fast(definition):
-    return definition["engine"] == FAST_ENGINE or any(
-        _requires_fast(spec) for spec in definition.get("dependencies", {}).values()
+def _uses_legacy_engine(definition):
+    return definition["engine"] == "jakteristics" or any(
+        _uses_legacy_engine(spec) for spec in definition.get("dependencies", {}).values()
     )
 
 
-def apply_recipe(table, recipe, *, unlabeled=False, allow_engine_fallback=False, progress=None, cancelled=None):
+def matches_engine_migration(actual, expected):
+    """Recognize the legacy engine change while keeping the feature contract intact."""
+    if actual is None or not _uses_legacy_engine(expected):
+        return False
+    expected_dependencies = expected.get("dependencies")
+    actual_dependencies = actual.get("dependencies")
+    if expected_dependencies is not None:
+        if actual_dependencies is None or actual_dependencies.keys() != expected_dependencies.keys():
+            return False
+        for name, spec in expected_dependencies.items():
+            computed = actual_dependencies[name]
+            if not (same_definition(computed, spec) or matches_engine_migration(computed, spec)):
+                return False
+    elif actual_dependencies is not None:
+        return False
+    normalized = dict(expected)
+    if expected["engine"] == "jakteristics":
+        if actual["engine"] != REFERENCE_ENGINE:
+            return False
+        normalized.update(engine=REFERENCE_ENGINE, engine_version=actual["engine_version"], versions=actual["versions"])
+        normalized["parameters"] = {
+            key: value for key, value in expected["parameters"].items()
+            if key not in {"adapter_version", "neighbor_cap", "normal_repair"}
+        }
+    if expected_dependencies is not None:
+        normalized["dependencies"] = actual_dependencies
+    return same_definition(actual, normalized)
+
+
+def engine_change_message(name, change):
+    return f"Engine changed for {name}: {change['expected']} → {change['actual']} (recomputed with Torino)."
+
+
+def apply_recipe(table, recipe, *, unlabeled=False, progress=None, cancelled=None):
     """Apply a recipe to a raw or computed scene and return exactly its declared dataset schema."""
     validate_recipe(recipe)
     metadata = read_metadata(table)
@@ -258,62 +291,51 @@ def apply_recipe(table, recipe, *, unlabeled=False, allow_engine_fallback=False,
     ):
         raise ValueError("Scene and recipe coordinate units differ.")
     definitions = recipe["features"]
-    fallback = any(map(_requires_fast, definitions.values())) and not fast_engine_available()
-    if fallback and not allow_engine_fallback:
-        raise ValueError(
-            "This dataset specification requires jakteristics. Install Torino with the [fast] extra "
-            "or explicitly allow fallback to the Torino engine."
-        )
-    if fallback:
-        needed = set(definitions)
-        for definition in definitions.values():
-            needed.update(definition.get("dependencies", {}))
-        discard = [
-            name for name, spec in metadata["features"].items()
-            if name in needed and _requires_fast(spec)
-        ]
-        for name in discard:
-            del metadata["features"][name]
-        if discard:
-            table = write_metadata(table.drop(discard), metadata)
-    requests = []
     pending = dict(definitions)
     derived = {}
     for name, definition in definitions.items():
-        if "dependencies" in definition and name not in metadata["features"]:
+        if "dependencies" in definition and (name not in metadata["features"] or _uses_legacy_engine(definition)):
             derived[name] = definition
             del pending[name]
             for dependency, spec in definition["dependencies"].items():
                 if "dependencies" in spec or not same_definition(pending.get(dependency, spec), spec):
                     raise ValueError(f"Inconsistent base feature definition for {dependency!r}.")
                 pending[dependency] = spec
+    discard = [
+        name for name, definition in {**pending, **derived}.items()
+        if _uses_legacy_engine(definition) and name in metadata["features"]
+    ]
+    if discard:
+        for name in discard:
+            del metadata["features"][name]
+        table = write_metadata(table.drop(discard), metadata)
+    requests = []
     for expected_name, expected_definition in pending.items():
-        is_fallback = fallback and _requires_fast(expected_definition)
-        if is_fallback:
-            request = _feature_request(expected_definition)
-            _, expected_definition, _ = describe_request(*request, metadata.get("coordinate_unit"))
         cached = metadata["features"].get(expected_name)
         if cached is not None:
             if not same_definition(cached, expected_definition) or expected_name not in table.column_names:
                 raise ValueError(f"Cached definition differs from the recipe for {expected_name!r}.")
             continue
         request = _feature_request(expected_definition)
-        engine = FAST_ENGINE if expected_definition["engine"] == FAST_ENGINE else "torino"
-        actual_name, actual_definition, _ = describe_request(*request, metadata.get("coordinate_unit"), engine)
-        if actual_name != expected_name or not same_definition(actual_definition, expected_definition):
+        actual_name, actual_definition, _ = describe_request(*request, metadata.get("coordinate_unit"))
+        if actual_name != expected_name or not (
+            same_definition(actual_definition, expected_definition)
+            or matches_engine_migration(actual_definition, expected_definition)
+        ):
             raise ValueError(f"Installed engine or scale differs from the recipe for {expected_name!r}.")
-        requests.append((*request, engine))
+        requests.append(request)
     if requests:
         table = compute_requests(table, requests, progress=progress, cancelled=cancelled)
     for name, definition in derived.items():
         parameters = definition["parameters"]
+        source = definition["dependencies"][parameters["source_columns"][0]]
+        scale = Neighborhood(**definition["neighborhood"]) if source["neighborhood"] is None else None
         table = derive_feature(
-            table, parameters["operation"], parameters["source_columns"],
+            table, parameters["operation"], parameters["source_columns"], neighborhood=scale,
             progress=progress, cancelled=cancelled,
         )
-        if not same_definition(read_metadata(table)["features"].get(name), definition) and not (
-            fallback and _requires_fast(definition)
-        ):
+        actual = read_metadata(table)["features"].get(name)
+        if not (same_definition(actual, definition) or matches_engine_migration(actual, definition)):
             raise ValueError(f"Computed derived feature does not match recipe for {name!r}.")
     output = {"point_id": table["point_id"]}
     for column in recipe["columns"]:
@@ -350,8 +372,8 @@ def apply_recipe(table, recipe, *, unlabeled=False, allow_engine_fallback=False,
         for name in definitions
     }
     replacements = {
-        name: {"expected": definitions[name]["engine"], "actual": results[name]["engine"]}
-        for name in definitions if not same_definition(definitions[name], results[name])
+        name: {"expected": "jakteristics", "actual": REFERENCE_ENGINE}
+        for name in definitions if _uses_legacy_engine(definitions[name])
     }
     metadata["coordinate_unit"] = recipe["coordinate_unit"] or metadata.get("coordinate_unit")
     metadata["dataset"] = {
@@ -360,6 +382,6 @@ def apply_recipe(table, recipe, *, unlabeled=False, allow_engine_fallback=False,
         "sample_seed": SAMPLE_SEED, "class_raw_values": raw_labels,
     }
     if replacements:
-        metadata["dataset"]["engine_fallbacks"] = replacements
+        metadata["dataset"]["engine_changes"] = replacements
     dataset = write_metadata(pa.table(output), metadata)
     return attach_fingerprint(dataset, positions(table), metadata["coordinate_unit"])

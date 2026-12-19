@@ -9,12 +9,12 @@ from time import perf_counter
 from filelock import FileLock, Timeout
 
 from .cloud_export import export_cloud
-from .compute import ENGINE_CHOICES, FEATURES, Neighborhood, compute_features
+from .compute import FEATURES, Neighborhood, compute_features
 from .conformity import check_conformity
 from .derived import OPERATIONS, derive_feature
 from .feature_groups import GROUPS
 from .io import import_cloud
-from .recipe import apply_recipe, create_recipe, load_recipe, save_recipe
+from .recipe import apply_recipe, create_recipe, engine_change_message, load_recipe, save_recipe
 from .report import write_report
 from .statistics import DEFAULT_SAMPLE_SIZE, analyze
 from .store import export_features, load_scene, read_metadata, save_scene
@@ -44,7 +44,6 @@ def _parser():
     importer.add_argument("--coordinate-frame", help="Declare a stable name for a local coordinate frame.")
     calculator.add_argument("--radius", action="append", default=[], metavar="DECIMAL")
     calculator.add_argument("--radius-unit", metavar="UNIT")
-    calculator.add_argument("--engine", choices=ENGINE_CHOICES, default="auto")
     calculator.add_argument("--knn", action="append", type=int, default=[], metavar="K")
     calculator.add_argument("--feature", action="append", choices=FEATURES)
     calculator.add_argument("--group", choices=GROUPS, help="Select all features in a group, or constrain --feature.")
@@ -66,8 +65,6 @@ def _parser():
     apply.add_argument("output", type=Path)
     apply.add_argument("--recipe", type=Path, required=True)
     apply.add_argument("--unlabeled", action="store_true")
-    apply.add_argument("--allow-engine-fallback", action="store_true",
-                       help="Explicitly allow Torino when a required jakteristics engine is unavailable.")
     check = commands.add_parser("check", help="Check a dataset or compare two datasets.")
     check.add_argument("source", type=Path)
     check.add_argument("--recipe", type=Path)
@@ -75,6 +72,7 @@ def _parser():
     check.add_argument("--left-geometry", type=Path)
     check.add_argument("--right-geometry", type=Path)
     check.add_argument("--shared-frame", action="store_true", help="Confirm matching units and coordinate frame.")
+    check.add_argument("--strict", action="store_true", help="Treat overlap warnings as errors.")
     check.add_argument("--overlap-tolerance", type=float, default=0.0)
     check.add_argument("--missing-threshold", type=float, default=.05)
     check.add_argument("--shift-threshold", type=float, default=.2)
@@ -87,6 +85,10 @@ def _parser():
     derive.add_argument("output", type=Path)
     derive.add_argument("--operation", choices=OPERATIONS, required=True)
     derive.add_argument("--column", action="append", required=True)
+    derive_scale = derive.add_mutually_exclusive_group()
+    derive_scale.add_argument("--radius", metavar="DECIMAL", help="Contrast radius for an unscaled column.")
+    derive_scale.add_argument("--knn", type=int, metavar="K", help="Contrast neighbors for an unscaled column.")
+    derive.add_argument("--radius-unit", metavar="UNIT")
     statistics = commands.add_parser("analyze", help="Analyze feature columns and write HTML, CSV and figures.")
     statistics.add_argument("scenes", type=Path, nargs="+")
     statistics.add_argument("--output", type=Path, required=True)
@@ -120,7 +122,7 @@ def _run_check(args):
         left_geometry=_scene(args.left_geometry) if args.left_geometry else None,
         right_geometry=_scene(args.right_geometry) if args.right_geometry else None,
         shared_frame=args.shared_frame, overlap_tolerance=args.overlap_tolerance,
-        missing_threshold=args.missing_threshold, shift_threshold=args.shift_threshold,
+        missing_threshold=args.missing_threshold, shift_threshold=args.shift_threshold, strict=args.strict,
     )
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return 0 if report["ok"] else 1
@@ -166,7 +168,6 @@ def _run(args):
         if args.command == "apply":
             table = apply_recipe(
                 _scene(args.source), load_recipe(args.recipe), unlabeled=args.unlabeled,
-                allow_engine_fallback=args.allow_engine_fallback,
             )
             save_scene(table, args.output)
             return read_metadata(table)
@@ -184,13 +185,18 @@ def _run(args):
                     offset_support = Neighborhood("knn", args.offset_knn)
                 updated = compute_features(
                     table, neighborhoods, args.feature, offset_support=offset_support,
-                    engine=args.engine, group=args.group,
+                    group=args.group,
                 )
                 if updated is table and same_path:
                     return read_metadata(table)
                 table = updated
             elif args.command == "derive":
-                table = derive_feature(table, args.operation, args.column)
+                neighborhood = None
+                if args.radius is not None:
+                    neighborhood = Neighborhood("radius", args.radius, args.radius_unit)
+                elif args.knn is not None:
+                    neighborhood = Neighborhood("knn", args.knn)
+                table = derive_feature(table, args.operation, args.column, neighborhood=neighborhood)
             else:
                 table = export_features(table, args.column)
         save_scene(table, args.output)
@@ -224,6 +230,7 @@ def main(argv=None):
         print("Operation cancelled.", file=sys.stderr)
         return 130
     if metadata is not None:
+        changes = metadata.get("dataset", {}).get("engine_changes", {}) if args.command == "apply" else {}
         print(json.dumps({
             "operation": args.command,
             "source": str(args.source),
@@ -234,5 +241,8 @@ def main(argv=None):
             "reader": metadata["reader"],
             "reader_version": metadata["reader_version"],
             "features": metadata["features"],
+            **({"engine_changes": changes, "warnings": [
+                engine_change_message(name, change) for name, change in changes.items()
+            ]} if changes else {}),
         }), file=sys.stderr)
     return 0

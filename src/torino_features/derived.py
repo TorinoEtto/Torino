@@ -6,7 +6,7 @@ import numpy as np
 import pyarrow as pa
 from scipy.spatial import cKDTree
 
-from .compute import Neighborhood, _blocks, _knn, _radius
+from .compute import Neighborhood, _blocks, _knn, _radius, _scale_details, _scene_neighborhood
 from .feature_groups import same_definition, with_group
 from .store import read_metadata, write_metadata
 
@@ -17,7 +17,7 @@ def _wrapped(values):
     return (values + .5) % 1 - .5
 
 
-def _setup(table, operation, columns):
+def _setup(table, operation, columns, neighborhood):
     expected = {"gradient": 2, "contrast": 1, "normal_change": 3, "normal_mean_angle": 3}
     if operation not in expected or len(columns) != expected[operation] or len(set(columns)) != len(columns):
         raise ValueError(f"{operation!r} requires {expected.get(operation, 'a supported number of')} distinct columns.")
@@ -29,9 +29,19 @@ def _setup(table, operation, columns):
         raise ValueError("Derivation requires cached base features in the input scene.")
     definitions = [with_group(cached[name]) for name in columns]
     first = definitions[0]
-    scale = Neighborhood(**first["neighborhood"])
+    unscaled = first["neighborhood"] is None
+    if unscaled:
+        if operation != "contrast" or neighborhood is None:
+            raise ValueError("An unscaled column supports contrast with an explicit neighborhood.")
+        scale = _scene_neighborhood(neighborhood, metadata.get("coordinate_unit"))
+    else:
+        if neighborhood is not None:
+            raise ValueError("An explicit neighborhood is only supported for contrast on an unscaled column.")
+        scale = Neighborhood(**first["neighborhood"])
     if operation == "gradient":
         second = definitions[1]
+        if second["neighborhood"] is None:
+            raise ValueError("Gradient requires one feature at two increasing scales.")
         other = Neighborhood(**second["neighborhood"])
         signature = {key: value for key, value in first.items() if key != "neighborhood"}
         if (signature != {key: value for key, value in second.items() if key != "neighborhood"}
@@ -42,6 +52,8 @@ def _setup(table, operation, columns):
         feature = f"{first['feature']}_scale_gradient"
     elif operation == "contrast":
         name = f"{columns[0]}__contrast"
+        if unscaled:
+            name += f"__{scale.suffix}"
         feature = f"{first['feature']}_contrast"
     else:
         if [item["feature"] for item in definitions] != ["nx", "ny", "nz"] or any(
@@ -51,7 +63,7 @@ def _setup(table, operation, columns):
         name = f"{operation}__{scale.suffix}"
         feature = operation
     definition = {
-        **first, "feature": feature, "dtype": "float64",
+        **first, "feature": feature, "dtype": "float64", "neighborhood": _scale_details(scale),
         "unit": first["unit"] if operation in ("gradient", "contrast") else "radian",
         "parameters": {
             "operation": operation, "source_columns": list(columns),
@@ -89,10 +101,10 @@ def _angle_at(normals, indices, row, operation):
     return np.arccos(np.clip((average @ anchor) / norm, 0, 1)) if norm > 1e-14 else np.nan
 
 
-def derive_feature(table, operation, columns, *, progress=None, cancelled=None):
+def derive_feature(table, operation, columns, *, neighborhood=None, progress=None, cancelled=None):
     """Append a single derived column, preserving its exact dependency definitions."""
     columns = list(columns)
-    name, definition, scale = _setup(table, operation, columns)
+    name, definition, scale = _setup(table, operation, columns, neighborhood)
     metadata = read_metadata(table)
     existing = metadata["features"].get(name)
     if existing is not None:

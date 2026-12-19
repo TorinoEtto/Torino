@@ -2,8 +2,9 @@ import numpy as np
 import pytest
 
 from torino_features import (
-    Neighborhood, apply_recipe, compute_features, create_recipe, derive_feature, import_cloud,
+    Neighborhood, analyze, apply_recipe, compute_features, create_recipe, derive_feature, import_cloud,
 )
+from torino_features.compute import compute_requests
 from torino_features.store import read_metadata
 
 
@@ -42,12 +43,34 @@ def test_hue_statistics_wrap_and_grayscale_has_no_hue(tmp_path):
         scene, [Neighborhood("knn", 3)],
         ["hue_raw", "hue_median", "hue_iqr", "red_raw", "intensity_median"],
     )
-    assert computed["hue_raw__knn_3"].to_pylist()[-1] is None
+    assert computed["hue_raw"].to_pylist()[-1] is None
     h = computed["hue_median__knn_3"][0].as_py()
     assert min(h, 1 - h) == pytest.approx(0, abs=1e-14)
     assert computed["hue_iqr__knn_3"][0].as_py() < .02
-    assert computed["red_raw__knn_3"][2].as_py() == pytest.approx(120/255)
+    assert computed["red_raw"][2].as_py() == pytest.approx(120/255)
     assert computed["intensity_median__knn_3"].to_pylist() == [3., 3., 3.]
+
+
+def test_raw_radiometry_is_unscaled_and_legacy_aliases_replay(tmp_path, monkeypatch):
+    scene = _cloud(tmp_path, [(0, 0, 0), (1, 0, 0), (0, 1, 0)],
+                   [(255, 0, 0, 1), (100, 0, 0, 3), (120, 120, 120, 9)])
+
+    def reject_spatial_index(*args, **kwargs):
+        pytest.fail("Raw feature computation must not build a neighborhood index.")
+
+    monkeypatch.setattr("torino_features.compute.cKDTree", reject_spatial_index)
+    raw = compute_features(scene, [], ["red_raw", "intensity_raw"])
+    assert raw.column_names[-2:] == ["red_raw", "intensity_raw"]
+    assert read_metadata(raw)["features"]["red_raw"]["neighborhood"] is None
+    assert raw["intensity_raw"].to_pylist() == [1, 3, 9]
+    scales = [Neighborhood("knn", 2), Neighborhood("knn", 3)]
+    legacy = compute_requests(scene, [("red_raw", scale, None) for scale in scales])
+    names = ["red_raw__knn_2", "red_raw__knn_3"]
+    replayed = apply_recipe(scene, create_recipe(legacy, names))
+    assert replayed.column_names == ["point_id", *names]
+    assert all(replayed[name].equals(raw["red_raw"]) for name in names)
+    info, = analyze([replayed], unlabeled=True).features
+    assert info["feature"] == "red_raw" and info["neighborhood"] is None
 
 
 def test_gradients_angles_and_contrasts_replay_through_recipe(tmp_path):

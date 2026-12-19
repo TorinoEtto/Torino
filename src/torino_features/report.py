@@ -59,6 +59,8 @@ def _effective_scale(info):
 
 def _scale(info):
     item = _effective_scale(info)
+    if item is None:
+        return "Unscaled"
     return f"k={item['value']}" if item["kind"] == "knn" else f"r={item['value']} {item['unit'] or 'coord'}"
 
 
@@ -74,17 +76,19 @@ def _feature_label(info):
 def _display_columns(features):
     return {
         name: _feature_label(info) for name, info in features.items()
-        if info["feature"] == "offset"
+        if info["feature"] == "offset" or info["neighborhood"] is None
     }
 
 
 def _auc_matrix(rows, features):
     feature_labels = sorted({_feature_label(info) for info in features.values()})
-    scales = sorted(
-        {(_effective_scale(info)["kind"], float(_effective_scale(info)["value"]), _scale(info))
-         for info in features.values()},
-    )
+    scales = sorted({
+        (scale["kind"], float(scale["value"]), _scale(info))
+        for info in features.values() if (scale := _effective_scale(info)) is not None
+    })
     scale_names = [name for _, _, name in scales]
+    if any(_effective_scale(info) is None for info in features.values()):
+        scale_names.insert(0, "Unscaled")
     matrix = np.full((len(feature_labels), len(scale_names)), np.nan)
     for row in rows:
         info = features[row["column"]]
@@ -200,12 +204,15 @@ def _auc_figures(plotly, Figure, output, rows, features, stem=""):
         series = {}
         for row in group:
             scale = _effective_scale(features[row["column"]])
+            if scale is None:
+                continue
             label = f"{_feature_label(features[row['column']])} · {scale['kind']}"
             series.setdefault(label, []).append((float(scale["value"]), _scale(features[row["column"]]), row["oriented_auc"]))
         if index == 0:
             _heatmap_static(Figure, output, stem + "auc-heatmap", f"Pooled AUC: {title}", x, y, matrix, (.5, 1), "viridis")
-            fig = Figure(figsize=(8, 5))
-            axis = fig.subplots()
+            if series:
+                fig = Figure(figsize=(8, 5))
+                axis = fig.subplots()
         for name, points in sorted(series.items()):
             points = sorted(points)
             scales = [point[1] for point in points]
@@ -216,7 +223,7 @@ def _auc_figures(plotly, Figure, output, rows, features, stem=""):
             curve_groups.append(index)
             if index == 0:
                 axis.plot(scales, aucs, "o-", label=name)
-        if index == 0:
+        if index == 0 and series:
             axis.set(ylim=(.5, 1), ylabel="Oriented AUC", title=f"Pooled AUC by scale: {title}")
             axis.tick_params(axis="x", labelrotation=30)
             axis.legend(fontsize=7)

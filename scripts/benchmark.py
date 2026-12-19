@@ -58,7 +58,7 @@ def benchmark(count):
         times["import_las"] = perf_counter() - started
         source.unlink()
         started = perf_counter()
-        computed = compute_features(scene, SCALES, FEATURES, engine="torino")
+        computed = compute_features(scene, SCALES, FEATURES)
         times["compute"] = perf_counter() - started
         del scene
         selected = [f"{feature}__{scale.suffix}" for scale in SCALES for feature in FEATURES]
@@ -69,7 +69,7 @@ def benchmark(count):
         del computed
         started = perf_counter()
         cached = load_scene(cache)
-        reused = compute_features(cached, SCALES, FEATURES, engine="torino") is cached
+        reused = compute_features(cached, SCALES, FEATURES) is cached
         export = export_features(cached, selected)
         destination = path / "selected.parquet"
         save_scene(export, destination)

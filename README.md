@@ -55,8 +55,9 @@ several other scales are requested. The Python API takes an optional
 `offset_support=Neighborhood("radius", "0.10", "m")`. Use `--offset-knn` or a kNN
 neighborhood to specify a support size in points.
 
-The [optional jakteristics engine](docs/engines.md) accelerates supported
-radius calculations.
+Torino computes all features with its own engine. Raw radiometric features
+such as `red_raw` are computed once per point and need no neighborhood.
+Median and IQR are computed at each requested scale.
 
 The [CloudCompare validation](docs/cloudcompare-scene11.md) reports agreement
 and limitations for the supplied Scene 11 reference.

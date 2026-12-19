@@ -106,7 +106,18 @@ def test_leakage_detects_same_source_exact_and_approximate_matches(tmp_path, tra
     test = apply_recipe(new_cloud, recipe)
     excluded = check_conformity(train, against=test)
     assert excluded["ok"]
-    assert any("Coordinate overlap requires verified" in message for message in excluded["skipped"])
+    assert sum("unverified" in message for group in ("warnings", "skipped") for message in excluded[group]) == 1
+    strict = check_conformity(train, against=test, overlap_tolerance=.002, strict=True)
+    assert not strict["ok"]
+    assert len(strict["errors"]) == 1
+    assert "The common frame is unverified" in strict["errors"][0]
+    assert "Tolerance-based overlap was skipped" in strict["errors"][0]
+
+    disjoint = apply_recipe(_scene(tmp_path, "disjoint.ply", [(20, 0, 0), (21, 0, 0)]), recipe)
+    clean = check_conformity(train, against=disjoint, strict=True)
+    assert clean["ok"]
+    assert clean["overlap"]["exact"] == 0
+    assert not any("frame" in item.lower() for group in ("warnings", "skipped") for item in clean[group])
     report = check_conformity(
         train, against=test, left_geometry=source, right_geometry=new_cloud,
         shared_frame=True, overlap_tolerance=.002,

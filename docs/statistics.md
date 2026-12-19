@@ -20,7 +20,11 @@
 The report analyzes computed feature columns. Source attributes included
 directly in a dataset specification are retained for export. To analyze the
 color channels as features, compute `red_raw`, `green_raw` and `blue_raw` and
-select those columns for analysis.
+select those columns for analysis. The report represents each raw radiometric
+feature once, including when a legacy file stores equivalent copies at
+different scales. Raw features are listed under **Unscaled** in the AUC
+heatmap and are excluded from scale curves and best-scale rankings. Median
+and IQR retain their scales.
 
 ## Command line
 

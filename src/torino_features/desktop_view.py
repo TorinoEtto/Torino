@@ -143,9 +143,9 @@ class LinkedViews(QWidget):
             for name in source.column_names:
                 definition = metadata["features"].get(name)
                 if definition:
-                    scale = definition["neighborhood"]
+                    scale = definition["neighborhood"] or {}
                     label = f"{name} · dataset" if origin == "dataset" else name
-                    options.append((label, "scalar", (source, name, definition["feature"], scale["unit"], origin)))
+                    options.append((label, "scalar", (source, name, definition["feature"], scale.get("unit"), origin)))
         previous = [selector.currentText() for selector in self.selectors]
         self._options = options
         for index, selector in enumerate(self.selectors):

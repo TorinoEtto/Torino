@@ -145,7 +145,7 @@ def compare(scene, reference):
 
     radii = sorted({scale for _, _, scale in comparisons}, key=lambda scale: Decimal(scale.value))
     features = list(dict.fromkeys(feature for _, feature, _ in comparisons))
-    result = compute_features(table, radii, features, engine="torino")
+    result = compute_features(table, radii, features)
     matched = result.take(indices)
     border_distance = np.minimum(xyz[indices] - xyz.min(axis=0), xyz.max(axis=0) - xyz[indices]).min(axis=1)
     tree = cKDTree(xyz)
