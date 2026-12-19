@@ -10,6 +10,7 @@ from scipy.spatial import cKDTree
 
 from .compute import Neighborhood, compute_requests, describe_request
 from .derived import derive_feature
+from .overlap import attach_fingerprint
 from .store import read_metadata, save_json, write_metadata
 
 COORDINATES = ("x", "y", "z")
@@ -180,10 +181,15 @@ def create_recipe(table, features, *, attributes=(), coordinates=False, labels=N
     return recipe
 
 
-def _encode_labels(table, labels, metadata):
+def _label_spec(labels, metadata):
     spec = labels.get("scenes", {}).get(metadata["scene_id"])
     if spec is None:
         spec = labels.get("scenes", {}).get(metadata["source_name"], labels)
+    return spec
+
+
+def _encode_labels(table, labels, metadata):
+    spec = _label_spec(labels, metadata)
     field = _field(table, spec["field"])
     mapping = _mapping(spec)
     encoded_chunks, unknown = [], set()
@@ -195,6 +201,17 @@ def _encode_labels(table, labels, metadata):
     if unknown:
         raise ValueError(f"Unmapped labels in {field!r}: {', '.join(sorted(unknown)[:10])}.")
     return pa.chunked_array(encoded_chunks, type=pa.string()), field
+
+
+def class_raw_values(spec, observed=None):
+    """Keep the original typed values associated with each canonical class."""
+    tokens = None if observed is None else {_scalar_token(value) for value in observed if value is not None}
+    result = {}
+    for entry in spec["mapping"]:
+        raw, name = entry["value"], entry["class"]
+        if name is not None and (tokens is None or _scalar_token(raw) in tokens):
+            result.setdefault(name, []).append(raw)
+    return result
 
 
 def positions(table):
@@ -273,6 +290,7 @@ def apply_recipe(table, recipe, *, unlabeled=False, progress=None, cancelled=Non
             raise ValueError(f"Model column {name!r} has type {array.type}, expected {column['type']}.")
         output[name] = array
     field = None
+    raw_labels = {}
     label_mode = "none"
     if recipe["labels"] is not None:
         if unlabeled:
@@ -280,6 +298,7 @@ def apply_recipe(table, recipe, *, unlabeled=False, progress=None, cancelled=Non
             label_mode = "unlabeled"
         else:
             output["label"], field = _encode_labels(table, recipe["labels"], metadata)
+            raw_labels = class_raw_values(_label_spec(recipe["labels"], metadata), table[field].unique().to_pylist())
             label_mode = "labeled"
     if cancelled is not None and cancelled():
         raise InterruptedError("Recipe application cancelled.")
@@ -288,6 +307,7 @@ def apply_recipe(table, recipe, *, unlabeled=False, progress=None, cancelled=Non
     metadata["dataset"] = {
         "recipe": recipe, "label_mode": label_mode, "source_label_field": field,
         "median_point_spacing": point_spacing(table), "spacing_sample_size": min(table.num_rows, SAMPLE_SIZE),
-        "sample_seed": SAMPLE_SEED,
+        "sample_seed": SAMPLE_SEED, "class_raw_values": raw_labels,
     }
-    return write_metadata(pa.table(output), metadata)
+    dataset = write_metadata(pa.table(output), metadata)
+    return attach_fingerprint(dataset, positions(table), metadata["coordinate_unit"])

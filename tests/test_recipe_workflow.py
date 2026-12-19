@@ -158,3 +158,45 @@ def test_recipe_reuses_a_matching_cache_even_when_engine_is_unavailable(training
     assert apply_recipe(old_cache, recipe)[FEATURE].equals(old_cache[FEATURE])
     with pytest.raises(ValueError, match="Installed engine or scale differs"):
         apply_recipe(source, recipe)
+
+
+@pytest.mark.parametrize("frame", [None, "gravina-local"])
+def test_subset_las_overlap_survives_without_original_files(tmp_path, frame):
+    import laspy
+
+    original = laspy.create(point_format=3)
+    original.x, original.y, original.z = [0, 1, 0, 1], [0, 0, 1, 1], [0, 0, 0, 0]
+    paths = [tmp_path / "train.las", tmp_path / "test.las"]
+    original.write(paths[0])
+    subset = laspy.LasData(original.header)
+    subset.points = original.points[::2].copy()
+    subset.write(paths[1])
+    sources = [import_cloud(path, coordinate_unit="m", coordinate_frame=frame) for path in paths]
+    computed = compute_features(sources[0], [Neighborhood("knn", 4)], ["planarity"])
+    recipe = create_recipe(computed, [FEATURE])
+    datasets = []
+    for path, source in zip(paths, sources):
+        target = path.with_suffix(".parquet")
+        save_scene(apply_recipe(source, recipe), target)
+        path.unlink()
+        from torino_features.store import load_scene
+        datasets.append(load_scene(target))
+    report = check_conformity(datasets[1], against=datasets[0])
+    assert report["overlap"]["exact"] == 2
+    assert report["ok"] == (frame is None)
+    if frame is None:
+        assert any("Strong possible leakage" in warning for warning in report["warnings"])
+    else:
+        assert any("Leakage:" in error for error in report["errors"])
+
+
+def test_overlap_checks_duplicate_coordinates_even_with_disjoint_source_ids(tmp_path):
+    source = _scene(tmp_path, "coincident.ply", [(0, 0, 0), (0, 0, 0), (1, 0, 0), (0, 1, 0)])
+    cached = compute_features(source, [Neighborhood("knn", 4)], ["planarity"])
+    recipe = create_recipe(cached, [FEATURE])
+    left = apply_recipe(source.take([0, 2]), recipe)
+    right = apply_recipe(source.take([1, 3]), recipe)
+    report = check_conformity(left, against=right)
+    assert not report["ok"]
+    assert report["overlap"]["shared_source_point_ids"] == 0
+    assert report["overlap"]["exact"] == 1

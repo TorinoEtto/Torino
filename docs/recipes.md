@@ -73,11 +73,28 @@ distributions with a two-sample KS distance. The default warning thresholds are
 for inspection without applying a significance threshold.
 
 When both datasets share the exact same source file, overlap is checked by
-point ID even if coordinates were excluded. For different source files,
-coordinate comparison requires compatible CRS information or an explicit
-assertion that units and coordinate frame match. If the recipes exclude
-coordinates, supply the matching Parquet scene or original cloud for each
-side. The source fingerprint and point IDs link the coordinates to the dataset.
+point ID. For different files, `apply` embeds a 128-bit fingerprint per point
+in the Parquet metadata. It describes XYZ rounded to a 0.1 mm grid. The check
+uses these fingerprints by default, including after the files are moved.
+Model columns and the visible Parquet schema are unaffected. Fingerprints cost
+16 bytes per point. Rows within the same quantization cell are treated as
+matches. Undeclared coordinate units are interpreted as metres for this
+screening step. A match is a leakage error in a confirmed shared frame and a
+strong warning otherwise. A warning remains if the frame is unverified even
+when no matches are found.
+
+Use `torino-features import INPUT SCENE.parquet --coordinate-unit m
+--coordinate-frame gravina-local` for two inputs with a known common local
+frame. Equivalent projected or geocentric CRS definitions can establish a
+shared frame as well. The explicit frame identifier is retained when a
+specification is applied. Use the same identifier only for sources known to
+share a frame.
+
+Earlier datasets remain readable. Apply their existing specification again
+to attach fingerprints, or supply matching source scenes at check time.
+Tolerance-based checking requires actual coordinates in a verified common
+frame. For datasets that exclude XYZ, pass the matching Parquet scene or
+original cloud for each side:
 
 ```sh
 torino-features check train.parquet --against test.parquet \
@@ -85,12 +102,8 @@ torino-features check train.parquet --against test.parquet \
   --shared-frame --overlap-tolerance 0.001
 ```
 
-Use `--shared-frame` only when the two sources are known to share a coordinate
-system and units. The tolerance is in their coordinate units. Exact matches are
-errors and near matches within the specified tolerance are warnings. The report
-includes the count and up to five examples of each. With unavailable geometry or
-an unverified common frame, the coordinate check is explicitly marked as skipped.
-The report also warns if raw coordinates were included as model inputs.
+The tolerance is in the shared coordinate unit. Near matches are warnings.
+The report also warns if the model inputs include the raw coordinates.
 
 ## Interoperable export
 

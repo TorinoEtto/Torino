@@ -9,6 +9,7 @@ from tempfile import NamedTemporaryFile
 import pyarrow.parquet as pq
 
 METADATA_KEY = b"torino.scene"
+COORDINATE_FINGERPRINT_KEY = b"torino.coordinates.blake2b128.0p1mm.v1"
 
 
 def read_metadata(table):
@@ -54,7 +55,14 @@ def save_scene(table, output):
     if Path(output).suffix.lower() != ".parquet":
         raise ValueError("The output filename must end in .parquet.")
     with atomic_output(output) as temporary:
-        pq.write_table(table, temporary, compression="zstd")
+        if COORDINATE_FINGERPRINT_KEY in (table.schema.metadata or {}):
+            # Applied datasets have scalar Parquet types. Keep their fingerprints
+            # once in the footer rather than again in a base64-encoded Arrow schema.
+            with pq.ParquetWriter(temporary, table.schema, compression="zstd", store_schema=False) as writer:
+                writer.add_key_value_metadata(table.schema.metadata)
+                writer.write_table(table)
+        else:
+            pq.write_table(table, temporary, compression="zstd")
 
 
 def load_scene(source):

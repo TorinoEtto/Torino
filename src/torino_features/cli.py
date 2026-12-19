@@ -31,6 +31,7 @@ def _parser():
     for command in (importer, calculator, exporter):
         command.add_argument("output", type=Path)
     importer.add_argument("--coordinate-unit", metavar="UNIT", help="Declare the unit without rescaling coordinates.")
+    importer.add_argument("--coordinate-frame", help="Declare a stable name for a local coordinate frame.")
     calculator.add_argument("--radius", action="append", default=[], metavar="DECIMAL")
     calculator.add_argument("--radius-unit", metavar="UNIT")
     calculator.add_argument("--knn", action="append", type=int, default=[], metavar="K")
@@ -77,6 +78,8 @@ def _parser():
     statistics.add_argument("--output", type=Path, required=True)
     statistics.add_argument("--column", action="append")
     statistics.add_argument("--label-field", help="Source field for a scene without a canonical label column.")
+    statistics.add_argument("--labels", type=Path, help="Raw-to-canonical label mappings.")
+    statistics.add_argument("--recipe", type=Path, help="Use the dataset specification class mapping by default.")
     statistics.add_argument("--unlabeled", action="store_true")
     statistics.add_argument("--class", dest="classes", action="append")
     statistics.add_argument("--ignore-class", action="append", default=[])
@@ -149,7 +152,7 @@ def _run(args):
             save_scene(table, args.output)
             return read_metadata(table)
         if args.command == "import":
-            table = import_cloud(args.source, coordinate_unit=args.coordinate_unit)
+            table = import_cloud(args.source, coordinate_unit=args.coordinate_unit, coordinate_frame=args.coordinate_frame)
         else:
             table = load_scene(args.source)
             if args.command == "compute":
@@ -185,6 +188,8 @@ def main(argv=None):
                 label_field=args.label_field, unlabeled=args.unlabeled, classes=args.classes,
                 ignore=args.ignore_class, positive=args.positive, sample_size=args.sample_size,
                 seed=args.seed, redundancy_threshold=args.redundancy_threshold,
+                labels=json.loads(args.labels.read_text(encoding="utf-8")) if args.labels else None,
+                recipe=load_recipe(args.recipe) if args.recipe else None,
             )
             print(write_report(result, args.output))
             return 0

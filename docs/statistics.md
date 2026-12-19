@@ -35,8 +35,16 @@ torino-features analyze mini-dijon-cache.parquet --unlabeled --output dijon-repo
 ```
 
 By default, the command uses the canonical `label` column when present. For
-untransformed caches, `--label-field` identifies the raw label field. Use the
-recipe workflow for scenes with different source labels for the same class.
+untransformed caches, `--label-field` identifies the raw label field. Use
+`--labels labels.json` or `--recipe specification.json` to resolve raw values
+through the same mappings used for dataset creation, including per-scene
+overrides. The GUI accepts the mapping JSON under **Analyze scenes**.
+Class names appear in plots and tabular reports, and the CSV files retain
+typed raw values alongside them. For pooled classes with multiple raw codes,
+the raw-value field contains a JSON array. Older applied files can recover
+raw values when the inverse mapping is unique. Use a raw code or a class
+name for positive and ignored classes. A raw code with different meanings
+across scenes requires a canonical name.
 Add `--column` for each included feature/scale column and `--class` for each
 class to include when selecting a subset. Excluded and ignored labels are
 omitted from supervised comparisons. Their feature values are still included in

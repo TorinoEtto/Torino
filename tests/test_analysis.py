@@ -75,3 +75,24 @@ def test_seeded_sampling_retains_small_strata(tmp_path):
     assert next(row for row in counts if row["class"] == "2")["sample_n"] == 1
     rare = [row for row in first.tables["separability"] if "2" in (row["positive"], row["negative"])]
     assert all(row["auc"] is None for row in rare if row["kind"] == "pairwise")
+
+
+def test_analysis_maps_labels_and_reports_typed_codes_per_scene(tmp_path):
+    a = _scene(tmp_path, "up.ply", [1, 1, 0, 0, 2, 2], [1, 1, 0, 0, 2, 2], [0, 0, 1, 1, 2, 2])
+    b = _scene(tmp_path, "down.ply", [0, 0, 1, 1, 2, 2], [0, 0, 1, 1, 2, 2], [0, 0, 1, 1, 2, 2])
+    mapping = {"field": "class", "mapping": [
+        {"value": 0, "class": "crack"}, {"value": 1, "class": "intact"}, {"value": 2, "class": None},
+    ]}
+    with pytest.raises(ValueError, match="several names"):
+        analyze([a, b], labels={**mapping, "scenes": {
+            "down.ply": {**mapping, "mapping": [
+                {"value": 0, "class": "intact"}, {"value": 1, "class": "crack"}, {"value": 2, "class": None},
+            ]},
+        }}, positive="0")
+    result = analyze([a], labels=mapping, positive="0")
+    rows = result.tables["separability"]
+    assert {row["positive_class_name"] for row in rows} == {"crack"}
+    assert {row["negative_class_name"] for row in rows} == {"intact"}
+    assert {row["positive_raw_value"] for row in rows} == {0}
+    assert {row["negative_raw_value"] for row in rows} == {1}
+    assert {row["class_name"] for row in result.tables["descriptives"]} == {None, "crack", "intact"}

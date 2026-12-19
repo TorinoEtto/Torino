@@ -10,6 +10,7 @@ from scipy.stats import ks_2samp
 
 from .recipe import COORDINATES, _label_classes, _scalar_token, positions, sample_indices, validate_recipe
 from .store import read_metadata
+from .overlap import STEP_M, matching_rows, read_fingerprint
 
 
 def _layout(table):
@@ -135,50 +136,75 @@ def _shared_frame(left, right, asserted):
     if left_crs and right_crs:
         a, b = CRS.from_wkt(left_crs), CRS.from_wkt(right_crs)
         return a.equals(b) and (a.is_projected or a.is_geocentric or asserted)
+    left_frame, right_frame = left.get("coordinate_frame"), right.get("coordinate_frame")
+    if left_frame and right_frame:
+        return left_frame == right_frame
     return asserted
 
 
 def _check_overlap(table, against, report, left_geometry, right_geometry, tolerance, shared_frame):
     left, right = read_metadata(table), read_metadata(against)
-    if left["source_sha256"] == right["source_sha256"]:
-        overlap = np.intersect1d(table["point_id"].to_numpy(), against["point_id"].to_numpy())
+    same_source = left["source_sha256"] == right["source_sha256"]
+    left_ids, right_ids = table["point_id"].to_numpy(), against["point_id"].to_numpy()
+    overlap = np.intersect1d(left_ids, right_ids) if same_source else np.empty(0, dtype=np.int64)
+    if same_source:
         if len(overlap):
             report["errors"].append(f"Leakage: {len(overlap):,} point IDs from one source occur in both datasets.")
         report["overlap"] = {"shared_source_point_ids": len(overlap), "example_point_ids": overlap[:5].tolist()}
-        return
-    if not _shared_frame(left, right, shared_frame):
-        report["skipped"].append("Coordinate overlap requires verified matching coordinate units and frame.")
-        return
+    confirmed = same_source or _shared_frame(left, right, shared_frame)
     left_xyz = matching_geometry(table, left_geometry)
     right_xyz = matching_geometry(against, right_geometry)
-    if left_xyz is None or right_xyz is None or not len(left_xyz) or not len(right_xyz):
-        report["skipped"].append("Coordinate overlap requires coordinates or the matching source scenes.")
+    left_hash, right_hash = read_fingerprint(table, left_xyz), read_fingerprint(against, right_xyz)
+    exact_rows = np.empty(0, dtype=np.intp)
+    if left_hash is not None and right_hash is not None:
+        exact_rows, matched = matching_rows(left_hash, right_hash)
+        report.setdefault("overlap", {}).update({
+            "exact": len(exact_rows), "grid_m": STEP_M, "frame_confirmed": confirmed,
+            "exact_examples": [
+                {"point_id": int(left_ids[a]), "against_point_id": int(right_ids[b])}
+                for a, b in zip(exact_rows[:5], matched[:5])
+            ],
+        })
+        extra_matches = np.count_nonzero(~np.isin(left_ids[exact_rows], overlap))
+        if extra_matches:
+            message = f"{extra_matches:,} points have matching XYZ on the 0.1 mm grid."
+            if confirmed:
+                report["errors"].append(f"Leakage: {message}")
+            else:
+                report["warnings"].append(f"Strong possible leakage: {message} The common frame is unverified.")
+    else:
+        message = "Coordinate overlap could not be checked. Apply the current recipe again or supply the source geometries."
+        report["warnings"].append(message)
+        report["skipped"].append(message)
+    if not confirmed:
+        message = "Coordinate overlap requires verified matching coordinate units and frame to confirm leakage."
+        report["warnings"].append(message)
+        report["skipped"].append(message)
+    if not tolerance:
+        return
+    if not confirmed or left_xyz is None or right_xyz is None:
+        report["skipped"].append("Tolerance-based overlap requires XYZ in a verified common frame.")
         return
     tree = cKDTree(right_xyz)
-    exact_total, nearby_total, exact_examples, near_examples = 0, 0, [], []
-    left_ids, right_ids = table["point_id"].to_numpy(), against["point_id"].to_numpy()
+    exact = np.zeros(len(left_xyz), dtype=bool)
+    exact[exact_rows] = True
+    total, examples = 0, []
     for start in range(0, len(left_xyz), 65536):
         xyz = left_xyz[start:start + 65536]
         distances, indices = tree.query(xyz)
-        exact = np.all(xyz == right_xyz[indices], axis=1)
-        nearby = ~exact & (distances <= tolerance)
-        exact_total += int(exact.sum())
-        nearby_total += int(nearby.sum())
-        for mask, examples in ((exact, exact_examples), (nearby, near_examples)):
-            for idx in np.flatnonzero(mask)[:5 - len(examples)]:
-                examples.append({
-                    "point_id": int(left_ids[start + idx]),
-                    "against_point_id": int(right_ids[indices[idx]]),
-                    "distance": float(distances[idx]),
-                })
-    if exact_total:
-        report["errors"].append(f"Leakage: {exact_total:,} points have exact XYZ matches in the other dataset.")
-    if nearby_total:
-        report["warnings"].append(f"Possible leakage: {nearby_total:,} points match within tolerance {tolerance:g}.")
-    report["overlap"] = {
-        "exact": exact_total, "within_tolerance_excluding_exact": nearby_total,
-        "tolerance": tolerance, "exact_examples": exact_examples, "nearby_examples": near_examples,
-    }
+        mask = ~exact[start:start + len(xyz)] & (distances <= tolerance)
+        total += int(mask.sum())
+        for idx in np.flatnonzero(mask)[:5 - len(examples)]:
+            examples.append({
+                "point_id": int(left_ids[start + idx]),
+                "against_point_id": int(right_ids[indices[idx]]),
+                "distance": float(distances[idx]),
+            })
+    if total:
+        report["warnings"].append(f"Possible leakage: {total:,} points match within tolerance {tolerance:g}.")
+    report.setdefault("overlap", {}).update(
+        within_tolerance_excluding_exact=total, nearby_examples=examples, tolerance=tolerance,
+    )
 
 
 def _distribution_shift(table, against, recipe, report, threshold):

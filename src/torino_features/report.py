@@ -11,16 +11,18 @@ from .store import atomic_output, save_json
 
 HEADERS = {
     "descriptives": (
-        "scope", "scene", "group", "class", "column", "sample_n", "valid_n", "missing_n",
+        "scope", "scene", "group", "class", "raw_value", "class_name", "column", "sample_n", "valid_n", "missing_n",
         "missing_fraction", "min", "q1", "median", "q3", "max", "iqr",
     ),
-    "sample_counts": ("scope", "scene", "group", "class", "population_n", "sample_n"),
+    "sample_counts": ("scope", "scene", "group", "class", "raw_value", "class_name", "population_n", "sample_n"),
     "separability": (
-        "scope", "scene", "kind", "positive", "negative", "column", "positive_valid_n",
+        "scope", "scene", "kind", "positive", "positive_raw_value", "positive_class_name",
+        "negative", "negative_raw_value", "negative_class_name", "column", "positive_valid_n",
         "negative_valid_n", "auc", "oriented_auc", "direction", "cliffs_delta", "p_value", "q_value",
     ),
     "rankings": (
-        "kind", "positive", "negative", "rank", "column", "feature", "scene_auc_median",
+        "kind", "positive", "positive_raw_value", "positive_class_name",
+        "negative", "negative_raw_value", "negative_class_name", "rank", "column", "feature", "scene_auc_median",
         "scene_auc_iqr", "scenes_valid", "scenes_total", "scenes_positive_high", "scenes_positive_low",
         "pooled_auc", "pooled_direction", "best_scale",
     ),

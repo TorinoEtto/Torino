@@ -144,7 +144,7 @@ def _export_manifest(source, fingerprint):
     return manifest
 
 
-def import_cloud(source, *, coordinate_unit=None):
+def import_cloud(source, *, coordinate_unit=None, coordinate_frame=None):
     """Import one file as an Arrow table with scene and source metadata."""
     source = Path(source)
     readers = {".las": _read_las, ".laz": _read_las, ".ply": _read_ply, ".e57": _read_e57}
@@ -165,6 +165,11 @@ def import_cloud(source, *, coordinate_unit=None):
         if details.get("coordinate_unit") not in (None, coordinate_unit):
             raise ValueError("The declared coordinate unit differs from the source format.")
         details["coordinate_unit"] = coordinate_unit
+    if coordinate_frame is not None:
+        coordinate_frame = coordinate_frame.strip()
+        if not coordinate_frame:
+            raise ValueError("A declared coordinate frame cannot be empty.")
+        details["coordinate_frame"] = coordinate_frame
     if not table.num_rows:
         raise ValueError("The scene contains no valid points.")
     if _digest(source) != fingerprint:

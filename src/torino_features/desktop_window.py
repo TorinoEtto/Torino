@@ -683,16 +683,8 @@ class MainWindow(QMainWindow):
             if mode == "All open scenes":
                 scenes = list(self.scenes)
         use_datasets = all(scene.dataset is not None for scene in scenes)
-        field = None
-        if not use_datasets:
-            fields = {scene.label_field for scene in scenes}
-            if len(fields) != 1:
-                QMessageBox.warning(
-                    self, "Analyze scenes",
-                    "Select the same raw label field for each scene, or apply a dataset specification to each.",
-                )
-                return
-            field = next(iter(fields))
+        fields = {scene.label_field for scene in scenes} if not use_datasets else {None}
+        field = next(iter(fields)) if len(fields) == 1 else None
         tables = [scene.dataset if use_datasets else scene.table for scene in scenes]
         dialog = QDialog(self)
         dialog.setWindowTitle("Analysis settings")
@@ -711,7 +703,22 @@ class MainWindow(QMainWindow):
         sample = QSpinBox()
         sample.setRange(2, 1_000_000)
         sample.setValue(20_000)
+        mapping_path = QLineEdit()
+        mapping_path.setPlaceholderText("Use the configured class mapping by default")
+        browse_mapping = QPushButton("Browse…")
+
+        def browse():
+            path, _ = QFileDialog.getOpenFileName(dialog, "Open class mapping", "", "JSON (*.json)")
+            if path:
+                mapping_path.setText(path)
+                unlabeled.setChecked(False)
+
+        browse_mapping.clicked.connect(browse)
+        mapping_row = QHBoxLayout()
+        mapping_row.addWidget(mapping_path)
+        mapping_row.addWidget(browse_mapping)
         form.addRow("Unlabeled mode", unlabeled)
+        form.addRow("Class mapping JSON", mapping_row)
         form.addRow("Positive class", positive)
         form.addRow("Ignore classes", ignored)
         form.addRow("Maximum points per population", sample)
@@ -732,10 +739,14 @@ class MainWindow(QMainWindow):
         selected_positive = (positive.text().strip() or None) if not only_distributions else None
         ignored_classes = [key.strip() for key in ignored.text().split(",") if key.strip()] if not only_distributions else []
         sample_size = sample.value()
+        label_file = mapping_path.text().strip()
 
         def report(progress, cancelled):
+            labels = json.loads(Path(label_file).read_text(encoding="utf-8")) if label_file and not only_distributions else None
+            if len(fields) > 1 and labels is None and not only_distributions:
+                raise ValueError("Choose a class mapping JSON or use the same label field for every scene.")
             result = analyze(
-                tables, label_field=None if only_distributions else field, unlabeled=only_distributions,
+                tables, label_field=None if only_distributions else field, unlabeled=only_distributions, labels=labels,
                 positive=selected_positive, ignore=ignored_classes, sample_size=sample_size,
                 progress=progress, cancelled=cancelled,
             )

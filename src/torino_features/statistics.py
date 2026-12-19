@@ -2,12 +2,14 @@
 
 from dataclasses import dataclass
 from itertools import combinations
+import json
 import warnings
 
 import numpy as np
 import pyarrow as pa
 from scipy.stats import ConstantInputWarning, mannwhitneyu, spearmanr
 
+from .recipe import _encode_labels, _field, _label_classes, _label_spec, _scalar_token, class_raw_values
 from .store import read_metadata
 
 DEFAULT_SAMPLE_SIZE = 20000
@@ -44,6 +46,65 @@ def _labels(table, field):
             isinstance(value, float) and not np.isfinite(value)
         ) else None for value in table[field].to_pylist()
     ], dtype=object)
+
+
+def _scene_classes(table, metadata, field, mapping):
+    dataset = metadata.get("dataset", {})
+    embedded = dataset.get("recipe", {}).get("labels")
+    if dataset.get("label_mode") == "unlabeled":
+        return _labels(table, None), {}
+    if "label" in table.column_names and embedded is not None and field is None:
+        if mapping is not None and _label_spec(mapping, metadata) != _label_spec(embedded, metadata):
+            raise ValueError("To change a mapped dataset's classes, analyze its source cache or apply a new specification.")
+        raw = dataset.get("class_raw_values")
+        if raw is None:
+            raw = {name: values for name, values in class_raw_values(_label_spec(embedded, metadata)).items()
+                   if len(values) == 1}
+        return _labels(table, None), raw
+    if mapping is not None:
+        encoded, chosen = _encode_labels(table, mapping, metadata)
+        raw = class_raw_values(_label_spec(mapping, metadata), table[chosen].unique().to_pylist())
+        return np.asarray(encoded.to_pylist(), dtype=object), raw
+    chosen = _field(table, field) if field else "label" if "label" in table.column_names else None
+    raw = {} if chosen is None else {
+        str(value): [value] for value in table[chosen].unique().to_pylist()
+        if value is not None and not (isinstance(value, float) and not np.isfinite(value))
+    }
+    return _labels(table, field), raw
+
+
+def _merge_raw(mappings):
+    combined = {}
+    for mapping in mappings:
+        for name, values in mapping.items():
+            tokens = combined.setdefault(name, {})
+            for value in values:
+                tokens[_scalar_token(value)] = value
+    return {name: [tokens[token] for token in sorted(tokens)] for name, tokens in combined.items()}
+
+
+def _resolve_class(value, names, raw):
+    text = str(value)
+    matches = {name for name, values in raw.items() if any(text == str(code) for code in values)}
+    if text in names:
+        matches.add(text)
+    if len(matches) > 1:
+        raise ValueError(f"Class {text!r} maps to several names. Select the canonical class name.")
+    return next(iter(matches), text)
+
+
+def _raw_value(mapping, name):
+    values = mapping.get(name, [])
+    if len(values) == 1:
+        return values[0]
+    return json.dumps(values, ensure_ascii=False) if values else None
+
+
+def _contrast_labels(raw, positive, negative):
+    return {
+        "positive_class_name": positive, "positive_raw_value": _raw_value(raw, positive),
+        "negative_class_name": negative, "negative_raw_value": _raw_value(raw, negative),
+    }
 
 
 def _sample(labels, limit, rng):
@@ -168,6 +229,8 @@ def _rank(rows, feature_info):
         result.append({
             "kind": kind, "positive": positive, "negative": negative,
             "column": name, "feature": feature_info[name]["feature"],
+            **{key: pool[key] for key in ("positive_class_name", "positive_raw_value",
+                                         "negative_class_name", "negative_raw_value")},
             "scene_auc_median": quantiles[1],
             "scene_auc_iqr": quantiles[2] - quantiles[0] if scene_aucs else None,
             "scenes_valid": len(scene_aucs), "scenes_total": len(entries) - 1,
@@ -212,7 +275,7 @@ def _identities(info):
 def analyze(
     tables, columns=None, *, label_field=None, unlabeled=False, classes=None, ignore=(),
     positive=None, sample_size=DEFAULT_SAMPLE_SIZE, seed=0, redundancy_threshold=.95,
-    progress=None, cancelled=None,
+    labels=None, recipe=None, progress=None, cancelled=None,
 ):
     """Analyze the pooled observations and individual scene populations."""
     tables = list(tables)
@@ -220,7 +283,7 @@ def analyze(
         raise ValueError("Analysis requires one or more nonempty scenes.")
     if sample_size < 2 or seed < 0 or not 0 < redundancy_threshold <= 1:
         raise ValueError("Use a sample size of at least two, a nonnegative seed and a threshold in (0, 1].")
-    if unlabeled and (label_field or classes or ignore or positive):
+    if unlabeled and (label_field or classes or ignore or positive is not None or labels):
         raise ValueError("Label selection options cannot be used in unlabeled mode.")
     metadata = [read_metadata(table) for table in tables]
     ids = [meta["scene_id"] for meta in metadata]
@@ -244,23 +307,35 @@ def analyze(
         if any(value != transforms[0] for value in transforms[1:]):
             raise ValueError(f"Column {name!r} has different standardization between scenes.")
         info[name] = {"column": name, **definitions[name], "standardization": transforms[0]}
-    labels = [
-        np.full(table.num_rows, None, dtype=object) if unlabeled else _labels(table, label_field)
-        for table in tables
+    mapping = labels if labels is not None else (recipe or {}).get("labels")
+    _label_classes(mapping)
+    class_data = [
+        (np.full(table.num_rows, None, dtype=object), {}) if unlabeled
+        else _scene_classes(table, meta, label_field, mapping)
+        for table, meta in zip(tables, metadata)
     ]
-    available = {value for array in labels for value in array if value is not None}
+    class_arrays, raw_maps = zip(*class_data)
+    pooled_raw = _merge_raw(raw_maps)
+    available = {value for array in class_arrays for value in array if value is not None}
+    vocabulary = available | pooled_raw.keys()
+    ignore = [_resolve_class(value, vocabulary, pooled_raw) for value in ignore]
+    classes = None if classes is None else [_resolve_class(value, vocabulary, pooled_raw) for value in classes]
+    if positive is not None:
+        positive = _resolve_class(positive, vocabulary, pooled_raw)
     selected = (set(classes) if classes is not None else available) - set(ignore)
     if selected - available:
         raise ValueError(f"Selected classes absent from all scenes: {', '.join(sorted(selected - available))}.")
     if positive is not None and positive not in selected:
         raise ValueError("The chosen positive class is outside the classes selected for analysis.")
-    filtered = [np.asarray([value if value in selected else None for value in array], dtype=object) for array in labels]
+    filtered = [np.asarray([value if value in selected else None for value in array], dtype=object) for array in class_arrays]
     selected = sorted(selected)
     contrasts = list(_contrasts(selected, positive))
     summary, separation, correlations, redundancy, samples = [], [], [], [], []
     populations = [("pooled", None, tables, filtered)]
     populations.extend(("scene", scene_id, [table], [array]) for scene_id, table, array in zip(ids, tables, filtered))
+    scene_raw = dict(zip(ids, raw_maps))
     for completed, (scope, scene, parts, input_labels) in enumerate(populations, 1):
+        raw = pooled_raw if scene is None else scene_raw[scene]
         if cancelled is not None and cancelled():
             raise InterruptedError("Feature analysis cancelled.")
         values, sampled_labels, full_labels = _population(parts, input_labels, names, sample_size, seed)
@@ -269,12 +344,13 @@ def analyze(
         groups = [("all", None, np.ones(len(values), dtype=bool), len(full_labels))]
         groups += [("class", label, sampled_labels == label, int(np.count_nonzero(full_labels == label))) for label in selected]
         for group, label, mask, full_count in groups:
+            group_info = {"group": group, "class": label, "class_name": label, "raw_value": _raw_value(raw, label)}
             samples.append({
-                **prefix, "group": group, "class": label, "population_n": full_count,
+                **prefix, **group_info, "population_n": full_count,
                 "sample_n": int(mask.sum()),
             })
             for index, name in enumerate(names):
-                summary.append({**prefix, "group": group, "class": label, "column": name, **_summary(values[mask, index])})
+                summary.append({**prefix, **group_info, "column": name, **_summary(values[mask, index])})
         for kind, a, b in contrasts:
             if cancelled is not None and cancelled():
                 raise InterruptedError("Feature analysis cancelled.")
@@ -284,6 +360,7 @@ def analyze(
             for index, name in enumerate(names):
                 family.append({
                     **prefix, "kind": kind, "positive": a, "negative": b, "column": name, "q_value": None,
+                    **_contrast_labels(raw, a, b),
                     **_separability(values[positive_mask, index], values[negative_mask, index]),
                 })
             _adjust(family)
