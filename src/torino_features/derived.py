@@ -7,6 +7,7 @@ import pyarrow as pa
 from scipy.spatial import cKDTree
 
 from .compute import Neighborhood, _blocks, _knn, _radius
+from .feature_groups import same_definition, with_group
 from .store import read_metadata, write_metadata
 
 OPERATIONS = ("gradient", "contrast", "normal_change", "normal_mean_angle")
@@ -26,7 +27,7 @@ def _setup(table, operation, columns):
     cached = metadata["features"]
     if any(name not in cached or name not in table.column_names or "dependencies" in cached[name] for name in columns):
         raise ValueError("Derivation requires cached base features in the input scene.")
-    definitions = [cached[name] for name in columns]
+    definitions = [with_group(cached[name]) for name in columns]
     first = definitions[0]
     scale = Neighborhood(**first["neighborhood"])
     if operation == "gradient":
@@ -95,7 +96,7 @@ def derive_feature(table, operation, columns, *, progress=None, cancelled=None):
     metadata = read_metadata(table)
     existing = metadata["features"].get(name)
     if existing is not None:
-        if existing != definition or name not in table.column_names:
+        if not same_definition(existing, definition) or name not in table.column_names:
             raise ValueError(f"Cached definition differs for {name!r}.")
         return table
     if cancelled is not None and cancelled():

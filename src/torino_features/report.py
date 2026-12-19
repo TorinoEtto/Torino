@@ -11,26 +11,28 @@ from .store import atomic_output, save_json
 
 HEADERS = {
     "descriptives": (
-        "scope", "scene", "group", "class", "raw_value", "class_name", "column", "sample_n", "valid_n", "missing_n",
+        "scope", "scene", "scene_name", "group", "class", "raw_value", "class_name", "column", "sample_n", "valid_n", "missing_n",
         "missing_fraction", "min", "q1", "median", "q3", "max", "iqr",
     ),
-    "sample_counts": ("scope", "scene", "group", "class", "raw_value", "class_name", "population_n", "sample_n"),
+    "sample_counts": ("scope", "scene", "scene_name", "group", "class", "raw_value", "class_name", "population_n", "sample_n"),
     "separability": (
-        "scope", "scene", "kind", "positive", "positive_raw_value", "positive_class_name",
+        "scope", "scene", "scene_name", "kind", "positive", "positive_raw_value", "positive_class_name",
         "negative", "negative_raw_value", "negative_class_name", "column", "positive_valid_n",
         "negative_valid_n", "auc", "oriented_auc", "direction", "cliffs_delta", "p_value", "q_value",
     ),
     "rankings": (
         "kind", "positive", "positive_raw_value", "positive_class_name",
-        "negative", "negative_raw_value", "negative_class_name", "rank", "column", "feature", "scene_auc_median",
+        "negative", "negative_raw_value", "negative_class_name", "rank", "column", "feature",
+        "group", "equivalent_columns", "scene_auc_median",
         "scene_auc_iqr", "scenes_valid", "scenes_total", "scenes_positive_high", "scenes_positive_low",
         "pooled_auc", "pooled_direction", "best_scale",
     ),
-    "correlations": ("scope", "scene", "left", "right", "valid_n", "rho", "same_feature", "same_scale"),
-    "redundancy": ("scope", "scene", "group", "column"),
+    "correlations": ("scope", "scene", "scene_name", "left", "right", "valid_n", "rho", "same_feature", "same_scale"),
+    "redundancy": ("scope", "scene", "scene_name", "group", "column"),
     "identities": ("kind", "value", "unit", "identity", "columns"),
 }
 HEADERS["best_scales"] = HEADERS["rankings"]
+HEADERS["cross_correlations"] = HEADERS["correlations"]
 
 
 def _csv(path, rows, fields):
@@ -50,22 +52,36 @@ def _contrast_title(key):
     return f"{positive} vs {negative}" if kind == "pairwise" else f"{positive} vs rest"
 
 
+def _effective_scale(info):
+    return (info["parameters"].get("plane_support", info["neighborhood"])
+            if info["feature"] == "offset" else info["neighborhood"])
+
+
 def _scale(info):
-    item = info["neighborhood"]
+    item = _effective_scale(info)
     return f"k={item['value']}" if item["kind"] == "knn" else f"r={item['value']} {item['unit'] or 'coord'}"
 
 
 def _feature_label(info):
+    if info["feature"] == "offset":
+        return "offset, support " + _scale(info).replace("=", " = ")
     if info["parameters"].get("operation") == "gradient":
         return f"{info['feature']} → {info['parameters']['source_columns'][1].split('__', 1)[1]}"
     return (info["feature"] if "__support_" not in info["column"] else
             f"{info['feature']} ({info['column'].split('__support_', 1)[1]})")
 
 
+def _display_columns(features):
+    return {
+        name: _feature_label(info) for name, info in features.items()
+        if info["feature"] == "offset"
+    }
+
+
 def _auc_matrix(rows, features):
     feature_labels = sorted({_feature_label(info) for info in features.values()})
     scales = sorted(
-        {(info["neighborhood"]["kind"], float(info["neighborhood"]["value"]), _scale(info))
+        {(_effective_scale(info)["kind"], float(_effective_scale(info)["value"]), _scale(info))
          for info in features.values()},
     )
     scale_names = [name for _, _, name in scales]
@@ -90,7 +106,7 @@ def _correlation_matrix(rows, names, descriptions):
     return matrix
 
 
-def _tables_html(rows, fields):
+def _tables_html(rows, fields, display=None):
     if not rows:
         return "<p>No eligible results.</p>"
     head = "".join(f"<th>{escape(field.replace('_', ' ').capitalize())}</th>" for field in fields)
@@ -99,6 +115,10 @@ def _tables_html(rows, fields):
         cells = []
         for field in fields:
             value = row.get(field)
+            if display and field == "equivalent_columns" and value:
+                value = ", ".join(display.get(name, name) for name in value.split(", "))
+            elif display and field in ("column", "left", "right"):
+                value = display.get(value, value)
             text = "" if value is None else f"{value:.5g}" if isinstance(value, float) else str(value)
             cells.append(f"<td>{escape(text)}</td>")
         lines.append("<tr>" + "".join(cells) + "</tr>")
@@ -123,7 +143,8 @@ def _save_figure(fig, output, name):
             fig.savefig(temporary, dpi=160)
 
 
-def _distributions(plotly, Figure, output, descriptions):
+def _distributions(plotly, Figure, output, descriptions, stem="", display=None):
+    display = display or {}
     groups = {}
     for row in descriptions:
         if row["valid_n"]:
@@ -132,17 +153,17 @@ def _distributions(plotly, Figure, output, descriptions):
     names = list(groups)
     for index, (column, rows) in enumerate(groups.items()):
         figure.add_trace(plotly.Box(
-            name=column, x=[row["class"] or "All points" for row in rows], boxpoints=False,
+            name=display.get(column, column), x=[row["class"] or "All points" for row in rows], boxpoints=False,
             lowerfence=[row["min"] for row in rows], q1=[row["q1"] for row in rows],
             median=[row["median"] for row in rows], q3=[row["q3"] for row in rows],
             upperfence=[row["max"] for row in rows], visible=index == 0,
         ))
     if names:
         figure.update_layout(
-            title=f"Distribution of {names[0]}",
+            title=f"Distribution of {display.get(names[0], names[0])}",
             updatemenus=[{"buttons": [
-                {"label": column, "method": "update",
-                 "args": [{"visible": [name == column for name in names]}, {"title": f"Distribution of {column}"}]}
+                {"label": display.get(column, column), "method": "update",
+                 "args": [{"visible": [name == column for name in names]}, {"title": f"Distribution of {display.get(column, column)}"}]}
                 for column in names
             ]}],
         )
@@ -154,13 +175,13 @@ def _distributions(plotly, Figure, output, descriptions):
             for row in groups[names[0]]
         ]
         axis.bxp(stats, showfliers=False)
-        axis.set_title(f"Distribution of {names[0]}")
+        axis.set_title(f"Distribution of {display.get(names[0], names[0])}")
         axis.tick_params(axis="x", labelrotation=25)
-        _save_figure(fig, output, "distribution")
+        _save_figure(fig, output, stem + "distribution")
     return figure
 
 
-def _auc_figures(plotly, Figure, output, rows, features):
+def _auc_figures(plotly, Figure, output, rows, features, stem=""):
     by_contrast = {}
     for row in rows:
         by_contrast.setdefault(_contrast(row), []).append(row)
@@ -178,11 +199,11 @@ def _auc_figures(plotly, Figure, output, rows, features):
         heat_groups.append(index)
         series = {}
         for row in group:
-            scale = features[row["column"]]["neighborhood"]
+            scale = _effective_scale(features[row["column"]])
             label = f"{_feature_label(features[row['column']])} · {scale['kind']}"
             series.setdefault(label, []).append((float(scale["value"]), _scale(features[row["column"]]), row["oriented_auc"]))
         if index == 0:
-            _heatmap_static(Figure, output, "auc-heatmap", f"Pooled AUC: {title}", x, y, matrix, (.5, 1), "viridis")
+            _heatmap_static(Figure, output, stem + "auc-heatmap", f"Pooled AUC: {title}", x, y, matrix, (.5, 1), "viridis")
             fig = Figure(figsize=(8, 5))
             axis = fig.subplots()
         for name, points in sorted(series.items()):
@@ -199,7 +220,7 @@ def _auc_figures(plotly, Figure, output, rows, features):
             axis.set(ylim=(.5, 1), ylabel="Oriented AUC", title=f"Pooled AUC by scale: {title}")
             axis.tick_params(axis="x", labelrotation=30)
             axis.legend(fontsize=7)
-            _save_figure(fig, output, "auc-curves")
+            _save_figure(fig, output, stem + "auc-curves")
     for figure, groups, title in (
         (heatmaps, heat_groups, "Pooled AUC heatmap"),
         (curves, curve_groups, "Pooled AUC by scale"),
@@ -229,25 +250,87 @@ def write_report(analysis, output):
         _csv(output / f"{name}.csv", rows, HEADERS[name])
     save_json({"settings": analysis.settings, "features": analysis.features}, output / "analysis.json")
     features = {info["column"]: info for info in analysis.features}
-    names = list(features)
+    display = _display_columns(features)
     descriptions = [row for row in analysis.tables["descriptives"] if row["scope"] == "pooled"]
     pooled_auc = [row for row in analysis.tables["separability"] if row["scope"] == "pooled"]
-    all_rows = {row["column"]: row for row in descriptions if row["group"] == "all"}
     correlations = [row for row in analysis.tables["correlations"] if row["scope"] == "pooled"]
-    corr_values = _correlation_matrix(correlations, names, all_rows)
-    correlation_figure = go.Figure(go.Heatmap(x=names, y=names, z=corr_values, zmin=-1, zmax=1, colorscale="RdBu"))
-    correlation_figure.update_layout(title="Pooled Spearman correlations")
-    _heatmap_static(
-        Figure, output, "correlation", "Pooled Spearman correlations",
-        names, names, corr_values, (-1, 1), "RdBu",
-    )
-    distribution = _distributions(go, Figure, output, descriptions)
-    auc_heatmaps, auc_curves = _auc_figures(go, Figure, output, pooled_auc, features)
-    charts = [figure for figure in (distribution, correlation_figure, auc_heatmaps, auc_curves) if figure.data]
-    fragments = [figure.to_html(full_html=False, include_plotlyjs=(i == 0)) for i, figure in enumerate(charts)]
+    groups = {
+        group: {name: info for name, info in features.items() if info["group"] == group}
+        for group in ("geometric", "radiometric")
+    }
+    groups = {group: definitions for group, definitions in groups.items() if definitions}
+    script_embedded = False
+
+    def fragment(figure):
+        nonlocal script_embedded
+        if not figure.data:
+            return ""
+        html = figure.to_html(full_html=False, include_plotlyjs=not script_embedded)
+        script_embedded = True
+        return html
+
+    group_sections = []
+    for group, definitions in groups.items():
+        names = list(definitions)
+        stem = f"{group}-" if len(groups) > 1 else ""
+        by_column = [row for row in descriptions if row["column"] in definitions]
+        all_rows = {row["column"]: row for row in by_column if row["group"] == "all"}
+        rows = [row for row in correlations if row["left"] in definitions and row["right"] in definitions]
+        corr_values = _correlation_matrix(rows, names, all_rows)
+        axis_labels = [display.get(name, name) for name in names]
+        correlation = go.Figure(go.Heatmap(
+            x=axis_labels, y=axis_labels, z=corr_values, zmin=-1, zmax=1, colorscale="RdBu",
+        ))
+        correlation.update_layout(title="Pooled Spearman correlations")
+        _heatmap_static(
+            Figure, output, stem + "correlation", "Pooled Spearman correlations",
+            axis_labels, axis_labels, corr_values, (-1, 1), "RdBu",
+        )
+        distribution = _distributions(go, Figure, output, by_column, stem, display)
+        heatmaps, curves = _auc_figures(
+            go, Figure, output, [row for row in pooled_auc if row["column"] in definitions],
+            definitions, stem,
+        )
+        group_sections.extend([
+            f"<h2>{group.capitalize()} features</h2>",
+            *(fragment(figure) for figure in (distribution, correlation, heatmaps, curves)),
+            "<details open><summary>Feature ranking</summary>",
+            _tables_html([row for row in analysis.tables["rankings"] if row["group"] == group], HEADERS["rankings"], display),
+            "</details><details><summary>Per-scene and pooled separability</summary>",
+            _tables_html(
+                [row for row in analysis.tables["separability"] if row["column"] in definitions],
+                [key for key in HEADERS["separability"] if key != "scene"], display,
+            ),
+            "</details><details><summary>Descriptive statistics</summary>",
+            _tables_html(
+                [row for row in analysis.tables["descriptives"] if row["column"] in definitions],
+                [key for key in HEADERS["descriptives"] if key != "scene"], display,
+            ),
+            "</details>",
+        ])
+    if analysis.settings["cross_correlation"] and len(groups) == 2:
+        x, y = list(groups["radiometric"]), list(groups["geometric"])
+        values = np.full((len(y), len(x)), np.nan)
+        for row in analysis.tables["cross_correlations"]:
+            if row["scope"] != "pooled" or row["rho"] is None:
+                continue
+            left, right = row["left"], row["right"]
+            if left in x:
+                left, right = right, left
+            values[y.index(left), x.index(right)] = row["rho"]
+        x, y = ([display.get(name, name) for name in names] for names in (x, y))
+        cross = go.Figure(go.Heatmap(x=x, y=y, z=values, zmin=-1, zmax=1, colorscale="RdBu"))
+        cross.update_layout(title="Geometric and radiometric Spearman cross-correlations")
+        group_sections.extend(["<h2>Cross-correlation</h2>", fragment(cross)])
+        _heatmap_static(
+            Figure, output, "cross-correlation", "Geometric and radiometric cross-correlations",
+            x, y, values, (-1, 1), "RdBu",
+        )
     scene_rows = analysis.settings["scenes"]
     links = " · ".join(f'<a href="{name}.csv">{name.replace("_", " ")}</a>' for name in analysis.tables)
     labels = "Unlabeled analysis" if not analysis.settings["classes"] else "Class analysis and feature ranking"
+    limit = analysis.settings["sample_size"]
+    sampling = "All points" if limit is None else f"Up to {limit:,} points per population"
     sections = [
         "<!doctype html><html lang='en'><meta charset='utf-8'><title>Torino feature analysis</title>",
         "<style>body{font:16px system-ui;margin:2rem auto;max-width:95%;color:#17232c}"
@@ -255,22 +338,19 @@ def write_report(analysis, output):
         "thead{background:#edf1f4}summary{cursor:pointer;font-weight:600;margin:.8rem 0}"
         "details{overflow:auto}footer{margin-top:1.5rem}</style><main>",
         "<h1>Torino feature analysis</h1>",
-        f"<p>{labels}. Up to {analysis.settings['sample_size']:,} points per population with seed "
-        f"{analysis.settings['seed']}. Aggregate and per-scene populations are sampled separately.</p>",
-        _tables_html(scene_rows, ("file", "points")),
-        *fragments,
-        "<details open><summary>Feature ranking</summary>",
-        _tables_html(analysis.tables["rankings"], HEADERS["rankings"]),
-        "</details><details><summary>Per-scene and pooled separability</summary>",
-        _tables_html(analysis.tables["separability"], HEADERS["separability"]),
-        "</details><details><summary>Descriptive statistics</summary>",
-        _tables_html(analysis.tables["descriptives"], HEADERS["descriptives"]),
-        "</details><details><summary>Redundant and algebraically related features</summary>",
-        _tables_html(analysis.tables["redundancy"], HEADERS["redundancy"]),
+        f"<p>{labels}. {sampling}. Seed {analysis.settings['seed']}. "
+        "Aggregate and per-scene populations are evaluated separately.</p>",
+        _tables_html(scene_rows, ("name", "points")),
+        *group_sections,
+        "<details><summary>Redundant and algebraically related features</summary>",
+        _tables_html(analysis.tables["redundancy"], [key for key in HEADERS["redundancy"] if key != "scene"], display),
         _tables_html(analysis.tables["identities"], HEADERS["identities"]),
         "</details><details><summary>Sample counts and settings</summary>",
-        _tables_html(analysis.tables["sample_counts"], HEADERS["sample_counts"]),
+        _tables_html(analysis.tables["sample_counts"], [key for key in HEADERS["sample_counts"] if key != "scene"]),
         f"<pre>{escape(json.dumps(analysis.settings, indent=2, ensure_ascii=False))}</pre></details>",
+        "<details><summary>Full scene identifiers</summary>",
+        _tables_html(scene_rows, ("name", "id")),
+        "</details>",
         "<p>AUC orientation uses the same sample as effect size. Rank-test p-values are exploratory on "
         "spatially correlated points. Each population and contrast is a separate false-discovery-rate family.</p>",
         f"<footer>CSV exports · {links}</footer></main></html>",

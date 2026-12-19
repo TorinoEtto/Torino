@@ -10,6 +10,8 @@
 3. Leave **Distributions and correlations only** clear to include class
    separability. Set **Positive class** to the class of interest, for example
    `crack`. The default maximum sample size is 20,000 points per population.
+   Choose **All points** for a full analysis, and use **Feature group** to
+   restrict the analysis or enable cross-correlation with both groups shown.
 4. Choose a report directory. Open `report.html` there to revisit the interactive
    figures and tables. Compare **Feature ranking** with **Per-scene and pooled
    separability** to check whether a feature's ranking and direction hold
@@ -38,7 +40,7 @@ By default, the command uses the canonical `label` column when present. For
 untransformed caches, `--label-field` identifies the raw label field. Use
 `--labels labels.json` or `--recipe specification.json` to resolve raw values
 through the same mappings used for dataset creation, including per-scene
-overrides. The GUI accepts the mapping JSON under **Analyze scenes**.
+overrides. The GUI accepts a mapping or specification JSON under **Analyze scenes**.
 Class names appear in plots and tabular reports, and the CSV files retain
 typed raw values alongside them. For pooled classes with multiple raw codes,
 the raw-value field contains a JSON array. Older applied files can recover
@@ -50,6 +52,10 @@ class to include when selecting a subset. Excluded and ignored labels are
 omitted from supervised comparisons. Their feature values are still included in
 the all-points descriptives and correlations. If there are no selected labels,
 the command produces distributions and correlations without class separability.
+
+Use `--group geometric` or `--group radiometric` to restrict the report. With both
+groups selected, `--cross-correlation` adds their cross-group Spearman matrix.
+Use `--sample-size all` for every point. It may require more time and memory.
 
 The pooled population and every individual scene are sampled independently.
 Each population uses at most the specified sample size. Sampling is without
@@ -76,12 +82,17 @@ contrast. Spearman correlation uses paired valid observations and flags
 connected groups above the configured absolute threshold, which defaults to
 0.95. Same-scale and same-feature comparisons are marked in the CSV.
 Algebraic identities among selected unstandardized features are listed
-independently of the observed correlations.
+independently of the observed correlations. Anisotropy and sphericity at the
+same scale share one rank when their values satisfy the exact complement
+relation and have the same valid-point mask. The full separability table
+still gives each column and its direction.
 
 Open `report.html` in a browser. Plotly is embedded for offline viewing.
 The HTML includes interactive distributions, a correlation matrix, AUC
 heatmaps and curves with a class-contrast selector, and tables with pooled and
-per-scene results. PNG and SVG figures show the first eligible pooled contrast
+per-scene results. Geometric and radiometric figures and rankings have separate
+sections. Scene names come from the original filenames, with a suffix for
+collisions. Full source identifiers appear in the report details and CSVs. PNG and SVG figures show the first eligible pooled contrast
 and distribution column when there are multiple choices. The CSV files contain
 all computed tables, and `analysis.json` records settings and feature
 definitions. The API exposes `analyze` and `write_report` with the same options.

@@ -19,8 +19,9 @@ from .cloud_export import export_cloud
 from .compute import ENGINE_CHOICES, FEATURES, Neighborhood, compute_features, fast_engine_available
 from .conformity import check_conformity, matching_geometry
 from .derived import OPERATIONS, derive_feature
+from .feature_groups import GROUPS, feature_group
 from .io import import_cloud
-from .recipe import COORDINATES, _requires_fast, apply_recipe, create_recipe, load_recipe, save_recipe
+from .recipe import COORDINATES, _requires_fast, apply_recipe, create_recipe, load_recipe, save_recipe, validate_recipe
 from .report import write_report
 from .statistics import analyze
 from .store import load_scene, read_metadata, save_scene, write_metadata
@@ -239,6 +240,12 @@ class MainWindow(QMainWindow):
         self.scene_summary.setWordWrap(True)
         self.local_features = QListWidget()
         self.local_features.setAccessibleName("Features to compute")
+        self.feature_group = QComboBox()
+        self.feature_group.setAccessibleName("Feature group")
+        self.feature_group.addItem("All groups", None)
+        for group in GROUPS:
+            self.feature_group.addItem(group.capitalize(), group)
+        self.feature_group.currentIndexChanged.connect(self._filter_features)
         display_order = [*FEATURE_DEFAULTS, *(name for name in sorted(FEATURES) if name not in FEATURE_DEFAULTS)]
         for name in display_order:
             item = QListWidgetItem(name, self.local_features)
@@ -274,6 +281,7 @@ class MainWindow(QMainWindow):
         form.addRow("Offset support", self.offset)
         left.addLayout(form)
         left.addWidget(QLabel("Features"))
+        left.addWidget(self.feature_group)
         left.addWidget(self.local_features, 3)
         left.addWidget(self.compute_button)
         left.addWidget(self.derive_button)
@@ -350,7 +358,7 @@ class MainWindow(QMainWindow):
         self.remove_scene_button.setEnabled(active)
         self.open_action.setEnabled(available)
         self.label_field.setEnabled(active)
-        for widget in (self.radii, self.knn, self.unit, self.offset, self.engine, self.local_features):
+        for widget in (self.radii, self.knn, self.unit, self.offset, self.engine, self.feature_group, self.local_features):
             widget.setEnabled(active)
         self.compute_button.setEnabled(active and all(axis in scene.table.column_names for axis in ("x", "y", "z"))
                                        and scene.dataset is not scene.table)
@@ -405,6 +413,12 @@ class MainWindow(QMainWindow):
         if scene is not None:
             scene.label_field = self.label_field.currentData()
             self._refresh_scene(reset_camera=False)
+
+    def _filter_features(self, _index):
+        group = self.feature_group.currentData()
+        for index in range(self.local_features.count()):
+            item = self.local_features.item(index)
+            item.setHidden(group is not None and feature_group(item.text()) != group)
 
     def _choose_geometry(self):
         scene = self.current_scene()
@@ -534,6 +548,7 @@ class MainWindow(QMainWindow):
             selected = [
                 self.local_features.item(i).text() for i in range(self.local_features.count())
                 if self.local_features.item(i).checkState() == Qt.CheckState.Checked
+                and not self.local_features.item(i).isHidden()
             ]
             support_text = self.offset.text().strip()
             support = None
@@ -720,12 +735,20 @@ class MainWindow(QMainWindow):
         sample = QSpinBox()
         sample.setRange(2, 1_000_000)
         sample.setValue(20_000)
+        all_points = QCheckBox("All points")
+        all_points.toggled.connect(lambda checked: sample.setEnabled(not checked))
+        groups = QComboBox()
+        groups.addItem("All groups", None)
+        for group in GROUPS:
+            groups.addItem(group.capitalize(), group)
+        cross = QCheckBox("Include cross-correlation between groups")
+        groups.currentIndexChanged.connect(lambda index: cross.setEnabled(index == 0))
         mapping_path = QLineEdit()
         mapping_path.setPlaceholderText("Use the configured class mapping by default")
         browse_mapping = QPushButton("Browse…")
 
         def browse():
-            path, _ = QFileDialog.getOpenFileName(dialog, "Open class mapping", "", "JSON (*.json)")
+            path, _ = QFileDialog.getOpenFileName(dialog, "Open class mapping or specification", "", "JSON (*.json)")
             if path:
                 mapping_path.setText(path)
                 unlabeled.setChecked(False)
@@ -735,10 +758,13 @@ class MainWindow(QMainWindow):
         mapping_row.addWidget(mapping_path)
         mapping_row.addWidget(browse_mapping)
         form.addRow("Unlabeled mode", unlabeled)
-        form.addRow("Class mapping JSON", mapping_row)
+        form.addRow("Mapping or specification", mapping_row)
         form.addRow("Positive class", positive)
         form.addRow("Ignore classes", ignored)
         form.addRow("Maximum points per population", sample)
+        form.addRow("", all_points)
+        form.addRow("Feature group", groups)
+        form.addRow("", cross)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(dialog.accept)
         buttons.rejected.connect(dialog.reject)
@@ -755,16 +781,22 @@ class MainWindow(QMainWindow):
         only_distributions = unlabeled.isChecked()
         selected_positive = (positive.text().strip() or None) if not only_distributions else None
         ignored_classes = [key.strip() for key in ignored.text().split(",") if key.strip()] if not only_distributions else []
-        sample_size = sample.value()
+        sample_size = None if all_points.isChecked() else sample.value()
+        group = groups.currentData()
+        cross_correlation = group is None and cross.isChecked()
         label_file = mapping_path.text().strip()
 
         def report(progress, cancelled):
-            labels = json.loads(Path(label_file).read_text(encoding="utf-8")) if label_file and not only_distributions else None
-            if len(fields) > 1 and labels is None and not only_distributions:
+            config = json.loads(Path(label_file).read_text(encoding="utf-8")) if label_file and not only_distributions else None
+            recipe = validate_recipe(config) if isinstance(config, dict) and "recipe_version" in config else None
+            labels = config if recipe is None else None
+            if len(fields) > 1 and config is None and not only_distributions:
                 raise ValueError("Choose a class mapping JSON or use the same label field for every scene.")
             result = analyze(
-                tables, label_field=None if only_distributions else field, unlabeled=only_distributions, labels=labels,
+                tables, label_field=None if only_distributions else field, unlabeled=only_distributions,
+                labels=labels, recipe=recipe,
                 positive=selected_positive, ignore=ignored_classes, sample_size=sample_size,
+                group=group, cross_correlation=cross_correlation,
                 progress=progress, cancelled=cancelled,
             )
             _cancel_point(cancelled)

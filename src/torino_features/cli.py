@@ -12,11 +12,21 @@ from .cloud_export import export_cloud
 from .compute import ENGINE_CHOICES, FEATURES, Neighborhood, compute_features
 from .conformity import check_conformity
 from .derived import OPERATIONS, derive_feature
+from .feature_groups import GROUPS
 from .io import import_cloud
 from .recipe import apply_recipe, create_recipe, load_recipe, save_recipe
 from .report import write_report
 from .statistics import DEFAULT_SAMPLE_SIZE, analyze
 from .store import export_features, load_scene, read_metadata, save_scene
+
+
+def _sample_size(value):
+    if value == "all":
+        return None
+    try:
+        return int(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("Use a point count or 'all'.") from error
 
 
 def _parser():
@@ -36,7 +46,8 @@ def _parser():
     calculator.add_argument("--radius-unit", metavar="UNIT")
     calculator.add_argument("--engine", choices=ENGINE_CHOICES, default="auto")
     calculator.add_argument("--knn", action="append", type=int, default=[], metavar="K")
-    calculator.add_argument("--feature", action="append", choices=FEATURES, required=True)
+    calculator.add_argument("--feature", action="append", choices=FEATURES)
+    calculator.add_argument("--group", choices=GROUPS, help="Select all features in a group, or constrain --feature.")
     support = calculator.add_mutually_exclusive_group()
     support.add_argument("--offset-radius", metavar="DECIMAL", help="Radius of the offset support plane.")
     support.add_argument("--offset-knn", type=int, metavar="K", help="Neighbor count of the offset support plane.")
@@ -87,7 +98,9 @@ def _parser():
     statistics.add_argument("--class", dest="classes", action="append")
     statistics.add_argument("--ignore-class", action="append", default=[])
     statistics.add_argument("--positive")
-    statistics.add_argument("--sample-size", type=int, default=DEFAULT_SAMPLE_SIZE)
+    statistics.add_argument("--sample-size", type=_sample_size, default=DEFAULT_SAMPLE_SIZE, metavar="N|all")
+    statistics.add_argument("--group", choices=GROUPS)
+    statistics.add_argument("--cross-correlation", action="store_true")
     statistics.add_argument("--seed", type=int, default=0)
     statistics.add_argument("--redundancy-threshold", type=float, default=.95)
     return parser
@@ -169,7 +182,10 @@ def _run(args):
                     offset_support = Neighborhood("radius", args.offset_radius, args.radius_unit)
                 elif args.offset_knn is not None:
                     offset_support = Neighborhood("knn", args.offset_knn)
-                updated = compute_features(table, neighborhoods, args.feature, offset_support=offset_support, engine=args.engine)
+                updated = compute_features(
+                    table, neighborhoods, args.feature, offset_support=offset_support,
+                    engine=args.engine, group=args.group,
+                )
                 if updated is table and same_path:
                     return read_metadata(table)
                 table = updated
@@ -194,6 +210,7 @@ def main(argv=None):
                 label_field=args.label_field, unlabeled=args.unlabeled, classes=args.classes,
                 ignore=args.ignore_class, positive=args.positive, sample_size=args.sample_size,
                 seed=args.seed, redundancy_threshold=args.redundancy_threshold,
+                group=args.group, cross_correlation=args.cross_correlation,
                 labels=json.loads(args.labels.read_text(encoding="utf-8")) if args.labels else None,
                 recipe=load_recipe(args.recipe) if args.recipe else None,
             )

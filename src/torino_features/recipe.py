@@ -11,10 +11,11 @@ from scipy.spatial import cKDTree
 from .compute import FAST_ENGINE, Neighborhood, compute_requests, describe_request, fast_engine_available
 from .derived import derive_feature
 from .overlap import attach_fingerprint
+from .feature_groups import column_group, same_definition, with_group
 from .store import read_metadata, save_json, write_metadata
 
 COORDINATES = ("x", "y", "z")
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 SAMPLE_SIZE = 8192
 SAMPLE_SEED = 0
 
@@ -97,7 +98,7 @@ def _feature_request(definition):
 
 
 def validate_recipe(recipe):
-    if not isinstance(recipe, dict) or recipe.get("recipe_version") != SCHEMA_VERSION:
+    if not isinstance(recipe, dict) or recipe.get("recipe_version") not in (1, SCHEMA_VERSION):
         raise ValueError("Unsupported dataset recipe version.")
     columns = recipe["columns"]
     if not isinstance(columns, list) or not all(
@@ -117,6 +118,10 @@ def validate_recipe(recipe):
         if name not in features and name not in COORDINATES and not name.startswith("attr__"):
             raise ValueError(f"Column {name!r} is neither a feature, a coordinate nor a source attribute.")
         pa.type_for_alias(column["type"])
+        if recipe["recipe_version"] == SCHEMA_VERSION:
+            expected_group = with_group(features[name])["group"] if name in features else column_group(name)
+            if "group" not in column or column["group"] != expected_group:
+                raise ValueError(f"Column {name!r} has an inconsistent feature group.")
         parameters = column.get("standardization")
         if parameters is not None and (
             name not in features or column["type"] != "double"
@@ -150,7 +155,12 @@ def create_recipe(table, features, *, attributes=(), coordinates=False, labels=N
     if any(not name.startswith("attr__") for name in attributes):
         raise ValueError("Choose source attributes separately from features and coordinates.")
     names = [*features, *(COORDINATES if coordinates else ()), *attributes]
-    columns = [{"name": name, "type": _column_type(table, name)} for name in names]
+    definitions = {name: with_group(metadata["features"][name]) for name in features}
+    columns = [
+        {"name": name, "type": _column_type(table, name),
+         "group": definitions[name]["group"] if name in definitions else column_group(name)}
+        for name in names
+    ]
     if standardize:
         for column in columns[:len(features)]:
             name = column["name"]
@@ -161,7 +171,6 @@ def create_recipe(table, features, *, attributes=(), coordinates=False, labels=N
             column["type"] = "double"
             column["standardization"] = {"mean": float(values.mean()), "scale": float(values.std()) or 1.0}
 
-    definitions = {name: metadata["features"][name] for name in features}
     units = {metadata.get("coordinate_unit")}
     for definition in definitions.values():
         units.add(definition["neighborhood"]["unit"])
@@ -275,7 +284,7 @@ def apply_recipe(table, recipe, *, unlabeled=False, allow_engine_fallback=False,
             derived[name] = definition
             del pending[name]
             for dependency, spec in definition["dependencies"].items():
-                if "dependencies" in spec or pending.get(dependency, spec) != spec:
+                if "dependencies" in spec or not same_definition(pending.get(dependency, spec), spec):
                     raise ValueError(f"Inconsistent base feature definition for {dependency!r}.")
                 pending[dependency] = spec
     for expected_name, expected_definition in pending.items():
@@ -285,13 +294,13 @@ def apply_recipe(table, recipe, *, unlabeled=False, allow_engine_fallback=False,
             _, expected_definition, _ = describe_request(*request, metadata.get("coordinate_unit"))
         cached = metadata["features"].get(expected_name)
         if cached is not None:
-            if cached != expected_definition or expected_name not in table.column_names:
+            if not same_definition(cached, expected_definition) or expected_name not in table.column_names:
                 raise ValueError(f"Cached definition differs from the recipe for {expected_name!r}.")
             continue
         request = _feature_request(expected_definition)
         engine = FAST_ENGINE if expected_definition["engine"] == FAST_ENGINE else "torino"
         actual_name, actual_definition, _ = describe_request(*request, metadata.get("coordinate_unit"), engine)
-        if (actual_name, actual_definition) != (expected_name, expected_definition):
+        if actual_name != expected_name or not same_definition(actual_definition, expected_definition):
             raise ValueError(f"Installed engine or scale differs from the recipe for {expected_name!r}.")
         requests.append((*request, engine))
     if requests:
@@ -302,7 +311,9 @@ def apply_recipe(table, recipe, *, unlabeled=False, allow_engine_fallback=False,
             table, parameters["operation"], parameters["source_columns"],
             progress=progress, cancelled=cancelled,
         )
-        if read_metadata(table)["features"].get(name) != definition and not (fallback and _requires_fast(definition)):
+        if not same_definition(read_metadata(table)["features"].get(name), definition) and not (
+            fallback and _requires_fast(definition)
+        ):
             raise ValueError(f"Computed derived feature does not match recipe for {name!r}.")
     output = {"point_id": table["point_id"]}
     for column in recipe["columns"]:
@@ -332,10 +343,15 @@ def apply_recipe(table, recipe, *, unlabeled=False, allow_engine_fallback=False,
     if cancelled is not None and cancelled():
         raise InterruptedError("Recipe application cancelled.")
     results = read_metadata(table)["features"]
-    metadata["features"] = {name: results[name] for name in definitions}
+    metadata["features"] = {
+        name: with_group(results[name]) if recipe["recipe_version"] == SCHEMA_VERSION else (
+            definitions[name] if same_definition(results[name], definitions[name]) else results[name]
+        )
+        for name in definitions
+    }
     replacements = {
         name: {"expected": definitions[name]["engine"], "actual": results[name]["engine"]}
-        for name in definitions if definitions[name] != results[name]
+        for name in definitions if not same_definition(definitions[name], results[name])
     }
     metadata["coordinate_unit"] = recipe["coordinate_unit"] or metadata.get("coordinate_unit")
     metadata["dataset"] = {

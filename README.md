@@ -55,6 +55,9 @@ several other scales are requested. The Python API takes an optional
 `offset_support=Neighborhood("radius", "0.10", "m")`. Use `--offset-knn` or a kNN
 neighborhood to specify a support size in points.
 
+The [optional jakteristics engine](docs/engines.md) accelerates supported
+radius calculations.
+
 The [CloudCompare validation](docs/cloudcompare-scene11.md) reports agreement
 and limitations for the supplied Scene 11 reference.
 

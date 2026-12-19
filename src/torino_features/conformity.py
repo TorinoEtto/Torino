@@ -10,6 +10,7 @@ from scipy.stats import ks_2samp
 
 from .recipe import COORDINATES, _label_classes, _scalar_token, positions, sample_indices, validate_recipe
 from .store import read_metadata
+from .feature_groups import column_group, same_definition, with_group
 from .overlap import STEP_M, matching_rows, read_fingerprint
 
 
@@ -74,7 +75,10 @@ def _check_one(table, recipe, missing_threshold):
         report["errors"].append("The dataset is empty.")
     if _layout(table) != _expected_layout(recipe):
         report["errors"].append("Dataset column names, order or types differ from the recipe.")
-    if metadata.get("features") != recipe["features"]:
+    definitions = metadata.get("features", {})
+    if definitions.keys() != recipe["features"].keys() or any(
+        not same_definition(definitions.get(name), expected) for name, expected in recipe["features"].items()
+    ):
         report["errors"].append("Feature definitions differ from the recipe, including scales or engine.")
         for name, fallback in metadata.get("dataset", {}).get("engine_fallbacks", {}).items():
             report["errors"].append(
@@ -100,6 +104,18 @@ def _check_one(table, recipe, missing_threshold):
     positions_as_inputs = [name for name, _ in _expected_layout(recipe) if name in COORDINATES]
     if positions_as_inputs:
         report["warnings"].append("Raw coordinates are model inputs. A model may learn locations.")
+    radiometric = []
+    for column in recipe["columns"]:
+        name = column["name"]
+        feature = recipe["features"].get(name)
+        group = with_group(feature)["group"] if feature else column_group(name)
+        if group == "radiometric":
+            radiometric.append(name)
+    if radiometric:
+        report["warnings"].append(
+            "Radiometric model inputs depend on lighting, sensor and surface conditions. "
+            f"Validate transfer to other sites: {', '.join(radiometric)}."
+        )
     spacing = metadata.get("dataset", {}).get("median_point_spacing")
     report["median_point_spacing"] = spacing
     if spacing is not None:

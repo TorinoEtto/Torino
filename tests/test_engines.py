@@ -51,6 +51,11 @@ def test_legacy_fixed_offset_recipe_keeps_columns_but_analysis_deduplicates(clou
     expected = [name for name in legacy.column_names if name.startswith("offset__")]
     assert len(expected) == 2
     recipe = create_recipe(legacy, expected)
+    recipe["recipe_version"] = 1
+    for column in recipe["columns"]:
+        del column["group"]
+    for definition in recipe["features"].values():
+        del definition["group"]
     applied = apply_recipe(cloud, recipe)
     assert applied.column_names == ["point_id", *expected]
     analysis = analyze([applied], unlabeled=True)

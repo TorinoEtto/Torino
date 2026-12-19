@@ -12,6 +12,7 @@ import pyarrow as pa
 import scipy
 from scipy.spatial import cKDTree
 
+from .feature_groups import GROUPS, feature_group, same_definition
 from .local_features import LOCAL_FEATURES, evaluate_local, load_attributes
 from .store import read_metadata, write_metadata
 
@@ -169,6 +170,7 @@ def _details(feature, neighborhood, support):
     definition = FEATURES[feature]
     details = {
         "feature": feature,
+        "group": feature_group(feature),
         "feature_version": 1,
         "unit": definition.unit,
         "neighborhood": _scale_details(neighborhood),
@@ -330,9 +332,14 @@ def _scene_neighborhood(neighborhood, unit):
 
 
 def compute_features(
-    table, neighborhoods, features, *, offset_support=None, engine="auto", progress=None, cancelled=None,
+    table, neighborhoods, features=None, *, offset_support=None, engine="auto", group=None,
+    progress=None, cancelled=None,
 ):
     """Compute missing columns, fitting offset planes at an optional separate scale."""
+    if group is not None and group not in GROUPS:
+        raise ValueError(f"Unknown feature group {group!r}.")
+    if features is None:
+        features = [name for name in FEATURES if group is not None and feature_group(name) == group]
     features = list(dict.fromkeys(features))
     neighborhoods = list(neighborhoods)
     if engine not in ENGINE_CHOICES:
@@ -344,6 +351,8 @@ def compute_features(
     unknown = set(features) - FEATURES.keys()
     if unknown:
         raise ValueError(f"Unknown features: {', '.join(sorted(unknown))}.")
+    if group is not None and any(feature_group(name) != group for name in features):
+        raise ValueError(f"Choose features in the {group} group.")
     if offset_support is not None and "offset" not in features:
         raise ValueError("An offset support neighborhood requires the offset feature.")
     requests = [
@@ -394,7 +403,7 @@ def compute_requests(table, requests, *, progress=None, cancelled=None):
         name, definition, support = describe_request(feature, neighborhood, support, unit, engine)
         cached = metadata["features"].get(name)
         if cached is not None:
-            if cached != definition or name not in table.column_names:
+            if not same_definition(cached, definition) or name not in table.column_names:
                 raise ValueError(f"Cached definition differs for {name}. Compute from the imported scene.")
             continue
         groups = fast if definition["engine"] == FAST_ENGINE else missing

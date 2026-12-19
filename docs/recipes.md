@@ -9,6 +9,19 @@ are excluded by default. Add `--coordinates` to include x, y and z or use
 to include attributes with those source names. Attribute names and types must
 match across splits.
 
+New JSON specifications use version 2 and record the feature group on each
+model column. Computed descriptors are geometric or radiometric. Raw XYZ and
+color or intensity attributes have the corresponding group, while other
+source attributes can be unclassified. Older version 1 specifications retain
+their original meaning, column names and order. The current reader also
+accepts existing Parquet files and cloud-export sidecars. No migration of
+existing files is required to open them. Reapplying an older specification
+can add overlap fingerprints to its new output.
+
+Conformity warns when radiometric columns are part of the model inputs. Color
+and intensity can vary with the lighting, instrument and surface conditions.
+The warning applies to direct source attributes and derived features.
+
 ## Train on MiniLille and apply to unlabeled MiniDijon
 
 Create `labels.json`:

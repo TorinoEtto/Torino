@@ -40,6 +40,7 @@ the IDE.
 2. Enter one or more radii or neighbor counts. Use the radius unit that the
    source coordinates are expressed in. **Engine** defaults to Auto and uses
    the optional jakteristics engine for eligible radius features when installed.
+   Use **Feature group** to show the geometric or radiometric features.
    Select features and click
    **Compute selected features**. To fit offset at a separate scale, select
    the offset feature and enter a support radius or a value such as `k:32`.
