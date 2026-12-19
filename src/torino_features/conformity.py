@@ -76,6 +76,10 @@ def _check_one(table, recipe, missing_threshold):
         report["errors"].append("Dataset column names, order or types differ from the recipe.")
     if metadata.get("features") != recipe["features"]:
         report["errors"].append("Feature definitions differ from the recipe, including scales or engine.")
+        for name, fallback in metadata.get("dataset", {}).get("engine_fallbacks", {}).items():
+            report["errors"].append(
+                f"Engine fallback for {name}: expected {fallback['expected']}, used {fallback['actual']}."
+            )
     if recipe["coordinate_unit"] and metadata.get("coordinate_unit") != recipe["coordinate_unit"]:
         report["errors"].append("Dataset coordinate unit differs from the recipe.")
     if metadata.get("dataset", {}).get("recipe") != recipe:

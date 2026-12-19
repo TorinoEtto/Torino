@@ -272,6 +272,25 @@ def _identities(info):
                 }
 
 
+def _unique_offsets(names, definitions, metadata):
+    seen = set()
+    for name in names:
+        spec = definitions.get(name, {})
+        if spec.get("feature") == "offset":
+            # Legacy columns with different target scales used the same fitted plane.
+            signature = {key: value for key, value in spec.items() if key != "neighborhood"}
+            transforms = [
+                next((entry.get("standardization") for entry in meta.get("dataset", {}).get("recipe", {}).get("columns", [])
+                      if entry["name"] == name), None)
+                for meta in metadata
+            ]
+            key = json.dumps([signature, transforms], sort_keys=True)
+            if key in seen:
+                continue
+            seen.add(key)
+        yield name
+
+
 def analyze(
     tables, columns=None, *, label_field=None, unlabeled=False, classes=None, ignore=(),
     positive=None, sample_size=DEFAULT_SAMPLE_SIZE, seed=0, redundancy_threshold=.95,
@@ -307,6 +326,8 @@ def analyze(
         if any(value != transforms[0] for value in transforms[1:]):
             raise ValueError(f"Column {name!r} has different standardization between scenes.")
         info[name] = {"column": name, **definitions[name], "standardization": transforms[0]}
+    names = list(_unique_offsets(names, definitions, metadata))
+    info = {name: info[name] for name in names}
     mapping = labels if labels is not None else (recipe or {}).get("labels")
     _label_classes(mapping)
     class_data = [

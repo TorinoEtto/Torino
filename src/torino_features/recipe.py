@@ -8,7 +8,7 @@ import pyarrow as pa
 import pyarrow.compute as pc
 from scipy.spatial import cKDTree
 
-from .compute import Neighborhood, compute_requests, describe_request
+from .compute import FAST_ENGINE, Neighborhood, compute_requests, describe_request, fast_engine_available
 from .derived import derive_feature
 from .overlap import attach_fingerprint
 from .store import read_metadata, save_json, write_metadata
@@ -232,7 +232,13 @@ def point_spacing(table):
     return float(np.median(distances[:, 1]))
 
 
-def apply_recipe(table, recipe, *, unlabeled=False, progress=None, cancelled=None):
+def _requires_fast(definition):
+    return definition["engine"] == FAST_ENGINE or any(
+        _requires_fast(spec) for spec in definition.get("dependencies", {}).values()
+    )
+
+
+def apply_recipe(table, recipe, *, unlabeled=False, allow_engine_fallback=False, progress=None, cancelled=None):
     """Apply a recipe to a raw or computed scene and return exactly its declared dataset schema."""
     validate_recipe(recipe)
     metadata = read_metadata(table)
@@ -243,6 +249,24 @@ def apply_recipe(table, recipe, *, unlabeled=False, progress=None, cancelled=Non
     ):
         raise ValueError("Scene and recipe coordinate units differ.")
     definitions = recipe["features"]
+    fallback = any(map(_requires_fast, definitions.values())) and not fast_engine_available()
+    if fallback and not allow_engine_fallback:
+        raise ValueError(
+            "This dataset specification requires jakteristics. Install Torino with the [fast] extra "
+            "or explicitly allow fallback to the Torino engine."
+        )
+    if fallback:
+        needed = set(definitions)
+        for definition in definitions.values():
+            needed.update(definition.get("dependencies", {}))
+        discard = [
+            name for name, spec in metadata["features"].items()
+            if name in needed and _requires_fast(spec)
+        ]
+        for name in discard:
+            del metadata["features"][name]
+        if discard:
+            table = write_metadata(table.drop(discard), metadata)
     requests = []
     pending = dict(definitions)
     derived = {}
@@ -255,16 +279,21 @@ def apply_recipe(table, recipe, *, unlabeled=False, progress=None, cancelled=Non
                     raise ValueError(f"Inconsistent base feature definition for {dependency!r}.")
                 pending[dependency] = spec
     for expected_name, expected_definition in pending.items():
+        is_fallback = fallback and _requires_fast(expected_definition)
+        if is_fallback:
+            request = _feature_request(expected_definition)
+            _, expected_definition, _ = describe_request(*request, metadata.get("coordinate_unit"))
         cached = metadata["features"].get(expected_name)
         if cached is not None:
             if cached != expected_definition or expected_name not in table.column_names:
                 raise ValueError(f"Cached definition differs from the recipe for {expected_name!r}.")
             continue
         request = _feature_request(expected_definition)
-        actual_name, actual_definition, _ = describe_request(*request, metadata.get("coordinate_unit"))
+        engine = FAST_ENGINE if expected_definition["engine"] == FAST_ENGINE else "torino"
+        actual_name, actual_definition, _ = describe_request(*request, metadata.get("coordinate_unit"), engine)
         if (actual_name, actual_definition) != (expected_name, expected_definition):
             raise ValueError(f"Installed engine or scale differs from the recipe for {expected_name!r}.")
-        requests.append(request)
+        requests.append((*request, engine))
     if requests:
         table = compute_requests(table, requests, progress=progress, cancelled=cancelled)
     for name, definition in derived.items():
@@ -273,7 +302,7 @@ def apply_recipe(table, recipe, *, unlabeled=False, progress=None, cancelled=Non
             table, parameters["operation"], parameters["source_columns"],
             progress=progress, cancelled=cancelled,
         )
-        if read_metadata(table)["features"].get(name) != definition:
+        if read_metadata(table)["features"].get(name) != definition and not (fallback and _requires_fast(definition)):
             raise ValueError(f"Computed derived feature does not match recipe for {name!r}.")
     output = {"point_id": table["point_id"]}
     for column in recipe["columns"]:
@@ -302,12 +331,19 @@ def apply_recipe(table, recipe, *, unlabeled=False, progress=None, cancelled=Non
             label_mode = "labeled"
     if cancelled is not None and cancelled():
         raise InterruptedError("Recipe application cancelled.")
-    metadata["features"] = definitions
+    results = read_metadata(table)["features"]
+    metadata["features"] = {name: results[name] for name in definitions}
+    replacements = {
+        name: {"expected": definitions[name]["engine"], "actual": results[name]["engine"]}
+        for name in definitions if definitions[name] != results[name]
+    }
     metadata["coordinate_unit"] = recipe["coordinate_unit"] or metadata.get("coordinate_unit")
     metadata["dataset"] = {
         "recipe": recipe, "label_mode": label_mode, "source_label_field": field,
         "median_point_spacing": point_spacing(table), "spacing_sample_size": min(table.num_rows, SAMPLE_SIZE),
         "sample_seed": SAMPLE_SEED, "class_raw_values": raw_labels,
     }
+    if replacements:
+        metadata["dataset"]["engine_fallbacks"] = replacements
     dataset = write_metadata(pa.table(output), metadata)
     return attach_fingerprint(dataset, positions(table), metadata["coordinate_unit"])

@@ -1,0 +1,37 @@
+{
+  "scene": "SanFrancesco_scene11.las",
+  "points": 39328,
+  "radii_m": [
+    "0.02",
+    "0.03",
+    "0.04",
+    "0.06"
+  ],
+  "knn": 32,
+  "features": [
+    "anisotropy",
+    "eigenentropy",
+    "eigenvalue_sum",
+    "linearity",
+    "nx",
+    "ny",
+    "nz",
+    "omnivariance",
+    "pca1",
+    "pca2",
+    "planarity",
+    "sphericity",
+    "surface_variation",
+    "verticality",
+    "number_of_neighbors"
+  ],
+  "mixed_seconds": {
+    "torino": 7.403,
+    "jakteristics": 5.537
+  },
+  "radius_covariance_seconds": {
+    "torino": 6.342,
+    "jakteristics": 1.798
+  },
+  "jakteristics": "0.6.2"
+}

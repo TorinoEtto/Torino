@@ -29,9 +29,9 @@ to zero, and let S = λ1 + λ2 + λ3.
 | `offset` | abs((x − c) · n̂) for a plane fitted to all points at the support scale, including the query point. The support can be the column scale or a separately specified radius or k. |
 
 Anisotropy is 1 − sphericity and also equals linearity + planarity.
-PCA1 + PCA2 + surface variation is 1 whenever defined. Offset columns with the
-same support and point set have the same values even when their column scales
-differ. The column scale identifies the feature set with which they are paired.
+PCA1 + PCA2 + surface variation is 1 whenever defined. A fixed offset support
+produces one column. Older dataset specifications still reproduce their original
+column names and order. Statistics show equivalent legacy offsets only once.
 
 Covariance descriptors require at least three points and ratios need positive
 denominators. A plane is undetermined if λ2 − λ3 is no greater than

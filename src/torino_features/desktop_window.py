@@ -16,11 +16,11 @@ from PySide6.QtWidgets import (
 )
 
 from .cloud_export import export_cloud
-from .compute import FEATURES, Neighborhood, compute_features
+from .compute import ENGINE_CHOICES, FEATURES, Neighborhood, compute_features, fast_engine_available
 from .conformity import check_conformity, matching_geometry
 from .derived import OPERATIONS, derive_feature
 from .io import import_cloud
-from .recipe import COORDINATES, apply_recipe, create_recipe, load_recipe, save_recipe
+from .recipe import COORDINATES, _requires_fast, apply_recipe, create_recipe, load_recipe, save_recipe
 from .report import write_report
 from .statistics import analyze
 from .store import load_scene, read_metadata, save_scene, write_metadata
@@ -249,6 +249,8 @@ class MainWindow(QMainWindow):
         self.knn.setPlaceholderText("12, 24")
         self.unit = QLineEdit()
         self.unit.setPlaceholderText("Source coordinate unit")
+        self.engine = QComboBox()
+        self.engine.addItems(ENGINE_CHOICES)
         self.offset = QLineEdit()
         self.offset.setPlaceholderText("Optional radius or k:32")
         self.compute_button = QPushButton("Compute selected features")
@@ -268,6 +270,7 @@ class MainWindow(QMainWindow):
         form.addRow("Radii", self.radii)
         form.addRow("Neighbors (k)", self.knn)
         form.addRow("Radius unit", self.unit)
+        form.addRow("Engine", self.engine)
         form.addRow("Offset support", self.offset)
         left.addLayout(form)
         left.addWidget(QLabel("Features"))
@@ -347,7 +350,7 @@ class MainWindow(QMainWindow):
         self.remove_scene_button.setEnabled(active)
         self.open_action.setEnabled(available)
         self.label_field.setEnabled(active)
-        for widget in (self.radii, self.knn, self.unit, self.offset, self.local_features):
+        for widget in (self.radii, self.knn, self.unit, self.offset, self.engine, self.local_features):
             widget.setEnabled(active)
         self.compute_button.setEnabled(active and all(axis in scene.table.column_names for axis in ("x", "y", "z"))
                                        and scene.dataset is not scene.table)
@@ -543,8 +546,10 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Invalid calculation settings", str(error))
             return
 
+        engine = self.engine.currentText()
+
         def compute(progress, cancelled):
-            return compute_features(scene.table, scales, selected, offset_support=support,
+            return compute_features(scene.table, scales, selected, offset_support=support, engine=engine,
                                     progress=progress, cancelled=cancelled)
 
         def completed(table):
@@ -632,6 +637,17 @@ class MainWindow(QMainWindow):
         except (OSError, ValueError, KeyError) as error:
             QMessageBox.warning(self, "Invalid dataset specification", str(error))
             return
+        allow_fallback = False
+        if any(map(_requires_fast, recipe["features"].values())) and not fast_engine_available():
+            allow_fallback = QMessageBox.question(
+                self, "jakteristics unavailable",
+                "This specification requires jakteristics. Use Torino for this run? "
+                "Conformity checks will report a different engine.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            ) == QMessageBox.StandardButton.Yes
+            if not allow_fallback:
+                return
         modes = ["Use the specified class mapping", "Apply as unlabeled"]
         index = 0 if scene.label_field or recipe["labels"] is None else 1
         mode, accepted = QInputDialog.getItem(self, "Apply dataset specification", "Labels", modes, index, False)
@@ -641,7 +657,8 @@ class MainWindow(QMainWindow):
                 self._refresh_scene(reset_camera=False)
 
             self._start("Applying dataset specification…", lambda progress, cancelled: apply_recipe(
-                scene.table, recipe, unlabeled=mode == modes[1], progress=progress, cancelled=cancelled,
+                scene.table, recipe, unlabeled=mode == modes[1], allow_engine_fallback=allow_fallback,
+                progress=progress, cancelled=cancelled,
             ), applied)
 
     def _check(self):

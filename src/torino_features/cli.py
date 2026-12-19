@@ -9,7 +9,7 @@ from time import perf_counter
 from filelock import FileLock, Timeout
 
 from .cloud_export import export_cloud
-from .compute import FEATURES, Neighborhood, compute_features
+from .compute import ENGINE_CHOICES, FEATURES, Neighborhood, compute_features
 from .conformity import check_conformity
 from .derived import OPERATIONS, derive_feature
 from .io import import_cloud
@@ -34,6 +34,7 @@ def _parser():
     importer.add_argument("--coordinate-frame", help="Declare a stable name for a local coordinate frame.")
     calculator.add_argument("--radius", action="append", default=[], metavar="DECIMAL")
     calculator.add_argument("--radius-unit", metavar="UNIT")
+    calculator.add_argument("--engine", choices=ENGINE_CHOICES, default="auto")
     calculator.add_argument("--knn", action="append", type=int, default=[], metavar="K")
     calculator.add_argument("--feature", action="append", choices=FEATURES, required=True)
     support = calculator.add_mutually_exclusive_group()
@@ -54,6 +55,8 @@ def _parser():
     apply.add_argument("output", type=Path)
     apply.add_argument("--recipe", type=Path, required=True)
     apply.add_argument("--unlabeled", action="store_true")
+    apply.add_argument("--allow-engine-fallback", action="store_true",
+                       help="Explicitly allow Torino when a required jakteristics engine is unavailable.")
     check = commands.add_parser("check", help="Check a dataset or compare two datasets.")
     check.add_argument("source", type=Path)
     check.add_argument("--recipe", type=Path)
@@ -148,7 +151,10 @@ def _run(args):
             save_recipe(recipe, args.output)
             return
         if args.command == "apply":
-            table = apply_recipe(_scene(args.source), load_recipe(args.recipe), unlabeled=args.unlabeled)
+            table = apply_recipe(
+                _scene(args.source), load_recipe(args.recipe), unlabeled=args.unlabeled,
+                allow_engine_fallback=args.allow_engine_fallback,
+            )
             save_scene(table, args.output)
             return read_metadata(table)
         if args.command == "import":
@@ -163,7 +169,7 @@ def _run(args):
                     offset_support = Neighborhood("radius", args.offset_radius, args.radius_unit)
                 elif args.offset_knn is not None:
                     offset_support = Neighborhood("knn", args.offset_knn)
-                updated = compute_features(table, neighborhoods, args.feature, offset_support=offset_support)
+                updated = compute_features(table, neighborhoods, args.feature, offset_support=offset_support, engine=args.engine)
                 if updated is table and same_path:
                     return read_metadata(table)
                 table = updated

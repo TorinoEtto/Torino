@@ -49,8 +49,9 @@ torino-features compute scene.parquet features.parquet \
   --feature planarity --feature offset
 ```
 
-The offset column is `offset__radius_0p02_m__support_radius_0p1_m`. The plane is
-fitted at 0.10 m and uses coordinates only. The Python API takes an optional
+The offset column is `offset__radius_0p1_m`. The plane is fitted at 0.10 m
+and uses coordinates only. A fixed support produces one column even if
+several other scales are requested. The Python API takes an optional
 `offset_support=Neighborhood("radius", "0.10", "m")`. Use `--offset-knn` or a kNN
 neighborhood to specify a support size in points.
 

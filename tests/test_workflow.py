@@ -139,17 +139,15 @@ def test_offset_at_larger_support_and_roughness_excluding_query(tmp_path):
     ]) == 0
     table = pq.read_table(cache)
     metadata = read_metadata(table)["features"]
+    column = "offset__radius_0p08_m"
+    assert [name for name in metadata if name.startswith("offset__")] == [column]
+    assert table[column][0].as_py() == pytest.approx(.03 * 25 / 26)
+    assert metadata[column]["parameters"]["plane_support"]["value"] == "0.08"
+    assert metadata[column]["parameters"]["include_query_point"] is True
     for scale in ("0p04", "0p05"):
-        column = f"offset__radius_{scale}_m__support_radius_0p08_m"
-        assert table[column][0].as_py() == pytest.approx(.03 * 25 / 26)
-        assert metadata[column]["parameters"]["plane_support"]["value"] == "0.08"
-        assert metadata[column]["parameters"]["include_query_point"] is True
         roughness = f"roughness__radius_{scale}_m"
         assert table[roughness][0].as_py() == pytest.approx(.03)
         assert metadata[roughness]["parameters"]["include_query_point"] is False
-    assert table["offset__radius_0p04_m__support_radius_0p08_m"].equals(
-        table["offset__radius_0p05_m__support_radius_0p08_m"]
-    )
 
 
 def test_underdetermined_plane_has_no_normal_or_offset(tmp_path):
