@@ -12,7 +12,7 @@ from .compute import REFERENCE_ENGINE, Neighborhood, compute_requests, describe_
 from .derived import derive_feature
 from .overlap import attach_fingerprint
 from .feature_groups import column_group, same_definition, with_group
-from .store import read_metadata, save_json, write_metadata
+from .store import feature_field, read_metadata, save_json, write_metadata
 
 COORDINATES = ("x", "y", "z")
 SCHEMA_VERSION = 2
@@ -124,7 +124,7 @@ def validate_recipe(recipe):
                 raise ValueError(f"Column {name!r} has an inconsistent feature group.")
         parameters = column.get("standardization")
         if parameters is not None and (
-            name not in features or column["type"] != "double"
+            name not in features or column["type"] not in ("float", "double")
             or not np.isfinite(parameters["mean"]) or not np.isfinite(parameters["scale"])
             or parameters["scale"] <= 0
         ):
@@ -168,7 +168,8 @@ def create_recipe(table, features, *, attributes=(), coordinates=False, labels=N
             values = values[np.isfinite(values)]
             if not len(values):
                 raise ValueError(f"Cannot fit standardization for {name!r}: no valid values.")
-            column["type"] = "double"
+            if column["type"] != "float":
+                column["type"] = "double"
             column["standardization"] = {"mean": float(values.mean()), "scale": float(values.std()) or 1.0}
 
     units = {metadata.get("coordinate_unit")}
@@ -280,7 +281,7 @@ def engine_change_message(name, change):
     return f"Engine changed for {name}: {change['expected']} → {change['actual']} (recomputed with Torino)."
 
 
-def apply_recipe(table, recipe, *, unlabeled=False, progress=None, cancelled=None):
+def apply_recipe(table, recipe, *, unlabeled=False, workers=None, progress=None, cancelled=None):
     """Apply a recipe to a raw or computed scene and return exactly its declared dataset schema."""
     validate_recipe(recipe)
     metadata = read_metadata(table)
@@ -325,13 +326,14 @@ def apply_recipe(table, recipe, *, unlabeled=False, progress=None, cancelled=Non
             raise ValueError(f"Installed engine or scale differs from the recipe for {expected_name!r}.")
         requests.append(request)
     if requests:
-        table = compute_requests(table, requests, progress=progress, cancelled=cancelled)
+        table = compute_requests(table, requests, storage_dtype="float64", workers=workers,
+                                 progress=progress, cancelled=cancelled)
     for name, definition in derived.items():
         parameters = definition["parameters"]
         source = definition["dependencies"][parameters["source_columns"][0]]
         scale = Neighborhood(**definition["neighborhood"]) if source["neighborhood"] is None else None
         table = derive_feature(
-            table, parameters["operation"], parameters["source_columns"], neighborhood=scale,
+            table, parameters["operation"], parameters["source_columns"], neighborhood=scale, storage_dtype="float64",
             progress=progress, cancelled=cancelled,
         )
         actual = read_metadata(table)["features"].get(name)
@@ -348,8 +350,13 @@ def apply_recipe(table, recipe, *, unlabeled=False, progress=None, cancelled=Non
             _column_type(table, name)
             values = (_values(array) - standard["mean"]) / standard["scale"]
             array = pa.array(values, mask=~np.isfinite(values))
-        elif str(array.type) != column["type"]:
-            raise ValueError(f"Model column {name!r} has type {array.type}, expected {column['type']}.")
+        expected_type = pa.type_for_alias(column["type"])
+        if array.type != expected_type:
+            if name in definitions and pa.types.is_floating(array.type) and pa.types.is_floating(expected_type):
+                values = _values(array).astype(expected_type.to_pandas_dtype())
+                array = pa.array(values, mask=~np.isfinite(values))
+            else:
+                raise ValueError(f"Model column {name!r} has type {array.type}, expected {column['type']}.")
         output[name] = array
     field = None
     raw_labels = {}
@@ -383,5 +390,9 @@ def apply_recipe(table, recipe, *, unlabeled=False, progress=None, cancelled=Non
     }
     if replacements:
         metadata["dataset"]["engine_changes"] = replacements
-    dataset = write_metadata(pa.table(output), metadata)
+    schema = pa.schema([
+        feature_field(name, values.type) if name in definitions else pa.field(name, values.type)
+        for name, values in output.items()
+    ])
+    dataset = write_metadata(pa.table(output, schema=schema), metadata)
     return attach_fingerprint(dataset, positions(table), metadata["coordinate_unit"])

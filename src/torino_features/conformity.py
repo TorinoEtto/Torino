@@ -71,13 +71,32 @@ def _check_labels(table, recipe, metadata, report):
             )
 
 
-def _check_one(table, recipe, missing_threshold):
+def _comparable_specification(specification, strict_storage):
+    if strict_storage or not specification:
+        return specification
+    return {
+        **specification,
+        "columns": [
+            {**column, "type": "floating"} if column["name"] in specification["features"] and
+            column["type"] in ("float", "double") else column
+            for column in specification["columns"]
+        ],
+    }
+
+
+def _check_one(table, recipe, missing_threshold, strict_storage):
     metadata = read_metadata(table)
     report = {"scene_id": metadata["scene_id"], "errors": [], "warnings": [], "skipped": []}
     if not table.num_rows:
         report["errors"].append("The dataset is empty.")
-    if _layout(table) != _expected_layout(recipe):
-        report["errors"].append("Dataset column names, order or types differ from the recipe.")
+    layout, expected_layout = _layout(table), _expected_layout(recipe)
+    if [name for name, _ in layout] != [name for name, _ in expected_layout] or any(
+        actual != expected and (
+            strict_storage or name not in recipe["features"]
+            or not all(dtype in ("float", "double") for dtype in (actual, expected))
+        ) for (name, actual), (_, expected) in zip(layout, expected_layout)
+    ):
+        report["errors"].append("Dataset column names, order or types differ from the specification.")
     definitions = metadata.get("features", {})
     mismatched = definitions.keys() != recipe["features"].keys()
     for name, expected in recipe["features"].items():
@@ -94,14 +113,16 @@ def _check_one(table, recipe, missing_threshold):
         report["errors"].append("Feature definitions differ from the recipe, including scales or engine.")
     if recipe["coordinate_unit"] and metadata.get("coordinate_unit") != recipe["coordinate_unit"]:
         report["errors"].append("Dataset coordinate unit differs from the recipe.")
-    if metadata.get("dataset", {}).get("recipe") != recipe:
+    embedded = metadata.get("dataset", {}).get("recipe")
+    if _comparable_specification(embedded, strict_storage) != _comparable_specification(recipe, strict_storage):
         report["errors"].append("Embedded recipe differs from the expected recipe.")
     _check_labels(table, recipe, metadata, report)
 
     missing_values = {}
     for column in recipe["columns"]:
         name = column["name"]
-        if name not in table.column_names or str(table[name].type) != column["type"] or not table.num_rows:
+        if name not in table.column_names or not str(table[name].type) in ("double", "float", "int8", "int16", "int32", "int64",
+                                         "uint8", "uint16", "uint32", "uint64", "bool") or not table.num_rows:
             continue
         fraction = float(np.mean(~np.isfinite(table[name].to_numpy().astype("float64"))))
         missing_values[name] = fraction
@@ -261,7 +282,7 @@ def _distribution_shift(table, against, recipe, report, threshold):
 
 def check_conformity(
     table, recipe=None, *, against=None, left_geometry=None, right_geometry=None,
-    shared_frame=False, overlap_tolerance=0.0, missing_threshold=.05, shift_threshold=.2, strict=False,
+    shared_frame=False, overlap_tolerance=0.0, missing_threshold=.05, shift_threshold=.2, strict=False, strict_storage=False,
 ):
     """Return a structured report. Only errors mark a dataset nonconformant."""
     if not isfinite(overlap_tolerance) or overlap_tolerance < 0:
@@ -271,9 +292,9 @@ def check_conformity(
     if recipe is None:
         recipe = read_metadata(table).get("dataset", {}).get("recipe")
     validate_recipe(recipe)
-    report = _check_one(table, recipe, missing_threshold)
+    report = _check_one(table, recipe, missing_threshold, strict_storage)
     if against is not None:
-        other = _check_one(against, recipe, missing_threshold)
+        other = _check_one(against, recipe, missing_threshold, strict_storage)
         report["against"] = other
         spacings = (report["median_point_spacing"], other["median_point_spacing"])
         if all(spacing is not None for spacing in spacings) and max(spacings) > 2 * min(spacings):

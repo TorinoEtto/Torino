@@ -3,12 +3,11 @@
 from decimal import Decimal
 
 import numpy as np
-import pyarrow as pa
 from scipy.spatial import cKDTree
 
-from .compute import Neighborhood, _blocks, _knn, _radius, _scale_details, _scene_neighborhood
+from .compute import Neighborhood, _blocks, _knn, _radius, _scale_details, _scene_neighborhood, feature_storage_type
 from .feature_groups import same_definition, with_group
-from .store import read_metadata, write_metadata
+from .store import read_metadata, store_feature_column, write_metadata
 
 OPERATIONS = ("gradient", "contrast", "normal_change", "normal_mean_angle")
 
@@ -101,8 +100,9 @@ def _angle_at(normals, indices, row, operation):
     return np.arccos(np.clip((average @ anchor) / norm, 0, 1)) if norm > 1e-14 else np.nan
 
 
-def derive_feature(table, operation, columns, *, neighborhood=None, progress=None, cancelled=None):
+def derive_feature(table, operation, columns, *, neighborhood=None, storage_dtype="float32", progress=None, cancelled=None):
     """Append a single derived column, preserving its exact dependency definitions."""
+    storage_type = feature_storage_type(storage_dtype)
     columns = list(columns)
     name, definition, scale = _setup(table, operation, columns, neighborhood)
     metadata = read_metadata(table)
@@ -110,7 +110,9 @@ def derive_feature(table, operation, columns, *, neighborhood=None, progress=Non
     if existing is not None:
         if not same_definition(existing, definition) or name not in table.column_names:
             raise ValueError(f"Cached definition differs for {name!r}.")
-        return table
+        if storage_dtype != "float64" or table[name].type == storage_type:
+            return table
+        table = table.drop([name])
     if cancelled is not None and cancelled():
         raise InterruptedError("Feature derivation cancelled.")
     arrays = [table[column].to_numpy().astype("float64", copy=False) for column in columns]
@@ -152,5 +154,5 @@ def derive_feature(table, operation, columns, *, neighborhood=None, progress=Non
     if cancelled is not None and cancelled():
         raise InterruptedError("Feature derivation cancelled.")
     metadata["features"][name] = definition
-    result = table.append_column(name, pa.array(values, mask=~np.isfinite(values)))
+    result = store_feature_column(table, name, values, storage_type)
     return write_metadata(result, metadata)

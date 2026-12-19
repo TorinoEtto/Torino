@@ -1,6 +1,12 @@
 """Reference geometry over spherical and k-nearest neighborhoods."""
 
 from collections.abc import Callable
+from concurrent.futures import ProcessPoolExecutor
+from itertools import islice
+import multiprocessing
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from math import isfinite
@@ -13,7 +19,7 @@ from scipy.spatial import cKDTree
 
 from .feature_groups import GROUPS, feature_group, same_definition
 from .local_features import LOCAL_FEATURES, RAW_RADIOMETRIC_FEATURES, evaluate_local, load_attributes
-from .store import read_metadata, write_metadata
+from .store import read_metadata, store_feature_column, write_metadata
 
 ENGINE_VERSION = "1"
 REFERENCE_ENGINE = "torino.scipy_ckdtree"
@@ -226,11 +232,11 @@ def _knn(tree, points, point_ids, start, end, size):
 def _radius(tree, points, start, end, radii):
     largest = max(radii)
     rows = tree.query_ball_point(points[start:end], np.nextafter(largest, np.inf), return_sorted=True)
+    arrays = [np.asarray(neighbors, dtype=np.intp) for neighbors in rows]
     distances = [
         np.linalg.norm(points[neighbors] - point, axis=1)
-        for neighbors, point in zip(rows, points[start:end])
+        for neighbors, point in zip(arrays, points[start:end])
     ]
-    arrays = [np.asarray(neighbors, dtype=np.intp) for neighbors in rows]
     return {
         radius: [neighbors[distance <= radius] for neighbors, distance in zip(arrays, distances)]
         for radius in radii
@@ -261,7 +267,7 @@ def _scene_neighborhood(neighborhood, unit):
 
 def compute_features(
     table, neighborhoods, features=None, *, offset_support=None, group=None,
-    progress=None, cancelled=None,
+    storage_dtype="float32", workers=None, progress=None, cancelled=None,
 ):
     """Compute missing columns, fitting offset planes at an optional separate scale."""
     if group is not None and group not in GROUPS:
@@ -294,7 +300,8 @@ def compute_features(
                 raise ValueError("Declare the unit for the fixed offset radius.")
             offset_support = Neighborhood("radius", offset_support.value, next(iter(units), None))
         requests.append(("offset", offset_support, None))
-    return compute_requests(table, requests, progress=progress, cancelled=cancelled)
+    return compute_requests(table, requests, storage_dtype=storage_dtype, workers=workers,
+                            progress=progress, cancelled=cancelled)
 
 
 def describe_request(feature, neighborhood, offset_support, unit):
@@ -315,8 +322,118 @@ def describe_request(feature, neighborhood, offset_support, unit):
     return name, _details(feature, neighborhood, support), support
 
 
-def compute_requests(table, requests, *, progress=None, cancelled=None):
+def _compute_block(tree, points, point_ids, missing, radii, largest_k, attributes, block):
+    start, end = block
+    result = {
+        name: np.empty(end - start, dtype=definition["dtype"])
+        for columns in missing.values() for name, definition in columns.items()
+    }
+    by_radius = _radius(tree, points, start, end, radii) if radii else {}
+    nearest = _knn(tree, points, point_ids, start, end, largest_k) if largest_k else []
+    for neighborhood, columns in missing.items():
+        neighbors = (by_radius[float(neighborhood.value)] if neighborhood.kind == "radius"
+                     else [row[:neighborhood.value] for row in nearest])
+        counts = np.asarray([len(row) for row in neighbors])
+        definitions = [
+            FEATURES[column["feature"]] for column in columns.values()
+            if not FEATURES[column["feature"]].exclude_query_from_fit
+        ]
+        geometry = None
+        if any(feature.requires_covariance for feature in definitions):
+            geometry = _geometry(
+                points, points[start:end], neighbors,
+                normals_required=any(feature.requires_normals for feature in definitions),
+            )
+        roughness_geometry = None
+        if any(FEATURES[column["feature"]].exclude_query_from_fit for column in columns.values()):
+            support = [row[row != index] for index, row in enumerate(neighbors, start)]
+            roughness_geometry = _geometry(points, points[start:end], support, normals_required=True)
+        local = {column["feature"] for column in columns.values() if column["feature"] in LOCAL_FEATURES}
+        calculated = evaluate_local(
+            local, neighborhood, points, start, neighbors,
+            geometry.normals if geometry is not None else None, attributes,
+        ) if local else {}
+        for name, definition in columns.items():
+            feature = definition["feature"]
+            if feature not in calculated:
+                spec = FEATURES[feature]
+                fit = roughness_geometry if spec.exclude_query_from_fit else geometry
+                calculated[feature] = spec.evaluate(fit, counts)
+            output_block = result[name]
+            output_block[:] = calculated[feature]
+            minimum = definition["parameters"]["minimum_neighbors"]
+            if minimum > 1:
+                output_block[counts < minimum] = np.nan
+    return start, end, result
+
+
+def _initialize_worker(directory, missing, radii, largest_k, channels):
+    from threadpoolctl import threadpool_limits
+
+    global _worker_inputs
+    threadpool_limits(limits=1)
+    directory = Path(directory)
+    points = np.load(directory / "points.npy", mmap_mode="r")
+    ids = np.load(directory / "ids.npy", mmap_mode="r")
+    attributes = {name: np.load(directory / f"{name}.npy", mmap_mode="r") for name in channels}
+    _worker_inputs = (cKDTree(points), points, ids, missing, radii, largest_k, attributes)
+
+
+def _worker_block(block):
+    return _compute_block(*_worker_inputs, block)
+
+
+def _completed_blocks(inputs, blocks, workers, cancelled):
+    if workers == 1:
+        for block in blocks:
+            if cancelled is not None and cancelled():
+                raise InterruptedError("Feature computation cancelled.")
+            yield _compute_block(*inputs, block)
+        return
+    _, points, ids, missing, radii, largest_k, attributes = inputs
+    with TemporaryDirectory(prefix="computo-workers-") as directory:
+        root = Path(directory)
+        np.save(root / "points.npy", points)
+        np.save(root / "ids.npy", ids)
+        for name, values in attributes.items():
+            np.save(root / f"{name}.npy", values)
+        with ProcessPoolExecutor(
+            max_workers=workers, mp_context=multiprocessing.get_context("spawn"),
+            initializer=_initialize_worker, initargs=(directory, missing, radii, largest_k, tuple(attributes)),
+        ) as pool:
+            while batch := list(islice(blocks, workers * 2)):
+                for result in pool.map(_worker_block, batch):
+                    if cancelled is not None and cancelled():
+                        raise InterruptedError("Feature computation cancelled.")
+                    yield result
+
+
+def _worker_count(workers, rows):
+    if workers is not None:
+        if type(workers) is not int or workers < 1:
+            raise ValueError("Workers must be a positive integer.")
+        return min(workers, 61) if os.name == "nt" else workers
+    detectable = getattr(os, "process_cpu_count", None)
+    if detectable is not None:
+        cores = detectable()
+    else:
+        affinity = getattr(os, "sched_getaffinity", None)
+        cores = len(affinity(0)) if affinity is not None else os.cpu_count()
+    if rows < 4096:
+        return 1
+    return min(cores or 1, 61) if os.name == "nt" else (cores or 1)
+
+
+def feature_storage_type(storage_dtype):
+    if storage_dtype not in ("float32", "float64"):
+        raise ValueError("Feature storage precision must be float32 or float64.")
+    return pa.float32() if storage_dtype == "float32" else pa.float64()
+
+
+def compute_requests(table, requests, *, storage_dtype="float32", workers=None, progress=None, cancelled=None):
     """Compute a selection of individual feature and scale pairs with one index."""
+    storage_type = feature_storage_type(storage_dtype)
+    parallelism = _worker_count(workers, table.num_rows)
     metadata = read_metadata(table)
     unit = metadata["coordinate_unit"]
     missing, raw = {}, {}
@@ -327,7 +444,9 @@ def compute_requests(table, requests, *, progress=None, cancelled=None):
         if cached is not None:
             if not same_definition(cached, definition) or name not in table.column_names:
                 raise ValueError(f"Cached definition differs for {name}. Compute from the imported scene.")
-            continue
+            if storage_dtype != "float64" or definition["dtype"] != "float64" or table[name].type == storage_type:
+                continue
+            table = table.drop([name])
         support_columns = raw if feature in RAW_RADIOMETRIC_FEATURES else missing.setdefault(support, {})
         if name not in support_columns:
             output_order.append((name, definition))
@@ -355,58 +474,26 @@ def compute_requests(table, requests, *, progress=None, cancelled=None):
         largest_k = max((item.value for item in missing if item.kind == "knn"), default=0)
         for columns in missing.values():
             for name, definition in columns.items():
-                outputs[name] = np.empty(total, dtype=definition["dtype"])
+                outputs[name] = np.empty(total, dtype=storage_dtype if definition["dtype"] == "float64" else definition["dtype"])
         blocks = _blocks(tree, points, max(radii, default=0), largest_k)
     else:
         blocks = ()
         if progress is not None:
             progress(total, total)
-    for start, end in blocks:
-        if cancelled is not None and cancelled():
-            raise InterruptedError("Feature computation cancelled.")
-        by_radius = _radius(tree, points, start, end, radii) if radii else {}
-        nearest = _knn(tree, points, point_ids, start, end, largest_k) if largest_k else []
-        for neighborhood, columns in missing.items():
-            neighbors = (by_radius[float(neighborhood.value)] if neighborhood.kind == "radius"
-                         else [row[:neighborhood.value] for row in nearest])
-            counts = np.asarray([len(row) for row in neighbors])
-            definitions = [
-                FEATURES[column["feature"]] for column in columns.values()
-                if not FEATURES[column["feature"]].exclude_query_from_fit
-            ]
-            geometry = None
-            if any(feature.requires_covariance for feature in definitions):
-                geometry = _geometry(
-                    points, points[start:end], neighbors,
-                    normals_required=any(feature.requires_normals for feature in definitions),
-                )
-            roughness_geometry = None
-            if any(FEATURES[column["feature"]].exclude_query_from_fit for column in columns.values()):
-                support = [row[row != index] for index, row in enumerate(neighbors, start)]
-                roughness_geometry = _geometry(points, points[start:end], support, normals_required=True)
-            local = {column["feature"] for column in columns.values() if column["feature"] in LOCAL_FEATURES}
-            calculated = evaluate_local(
-                local, neighborhood, points, start, neighbors,
-                geometry.normals if geometry is not None else None, attributes,
-            ) if local else {}
-            for name, definition in columns.items():
-                feature = definition["feature"]
-                if feature not in calculated:
-                    spec = FEATURES[feature]
-                    fit = roughness_geometry if spec.exclude_query_from_fit else geometry
-                    calculated[feature] = spec.evaluate(fit, counts)
-                output_block = outputs[name][start:end]
-                output_block[:] = calculated[feature]
-                minimum = definition["parameters"]["minimum_neighbors"]
-                if minimum > 1:
-                    output_block[counts < minimum] = np.nan
-        if progress is not None:
-            progress(end, total)
+    if missing:
+        inputs = (tree, points, point_ids, missing, radii, largest_k, attributes)
+        parallelism = min(parallelism, max(1, (total + BLOCK_SIZE - 1) // BLOCK_SIZE))
+        for start, end, result in _completed_blocks(inputs, blocks, parallelism, cancelled):
+            for name, values in result.items():
+                outputs[name][start:end] = values
+            if progress is not None:
+                progress(end, total)
 
     if cancelled is not None and cancelled():
         raise InterruptedError("Feature computation cancelled.")
     for name, definition in output_order:
         values = outputs[name]
-        table = table.append_column(name, pa.array(values, mask=~np.isfinite(values)))
+        dtype = storage_type if definition["dtype"] == "float64" else pa.int64()
+        table = store_feature_column(table, name, values, dtype)
         metadata["features"][name] = definition
     return write_metadata(table, metadata)

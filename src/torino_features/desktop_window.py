@@ -258,6 +258,11 @@ class MainWindow(QMainWindow):
         self.knn.setPlaceholderText("12, 24")
         self.unit = QLineEdit()
         self.unit.setPlaceholderText("Source coordinate unit")
+        self.storage_dtype = QComboBox()
+        self.storage_dtype.addItems(["float32", "float64"])
+        self.workers = QSpinBox()
+        self.workers.setRange(0, 1024)
+        self.workers.setSpecialValueText("Automatic")
         self.offset = QLineEdit()
         self.offset.setPlaceholderText("Optional radius or k:32")
         self.compute_button = QPushButton("Compute selected features")
@@ -278,6 +283,8 @@ class MainWindow(QMainWindow):
         form.addRow("Neighbors (k)", self.knn)
         form.addRow("Radius unit", self.unit)
         form.addRow("Offset support", self.offset)
+        form.addRow("Feature storage precision", self.storage_dtype)
+        form.addRow("Calculation workers", self.workers)
         left.addLayout(form)
         left.addWidget(QLabel("Features"))
         left.addWidget(self.feature_group)
@@ -357,7 +364,7 @@ class MainWindow(QMainWindow):
         self.remove_scene_button.setEnabled(active)
         self.open_action.setEnabled(available)
         self.label_field.setEnabled(active)
-        for widget in (self.radii, self.knn, self.unit, self.offset, self.feature_group, self.local_features):
+        for widget in (self.radii, self.knn, self.unit, self.offset, self.storage_dtype, self.workers, self.feature_group, self.local_features):
             widget.setEnabled(active)
         self.compute_button.setEnabled(active and all(axis in scene.table.column_names for axis in ("x", "y", "z"))
                                        and scene.dataset is not scene.table)
@@ -533,6 +540,9 @@ class MainWindow(QMainWindow):
                 self.scenes.append(scene)
                 self.library.addItem(scene.display_name)
             self.library.setCurrentRow(len(self.scenes) - len(scenes))
+            warnings = [message for scene in scenes for message in read_metadata(scene.table).get("import_warnings", ())]
+            if warnings:
+                QMessageBox.warning(self, "Input format", "\n".join(warnings))
 
         self._start("Opening scenes…", load, loaded)
 
@@ -560,9 +570,12 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Invalid calculation settings", str(error))
             return
 
+        storage = self.storage_dtype.currentText()
+        workers = self.workers.value() or None
+
         def compute(progress, cancelled):
-            return compute_features(scene.table, scales, selected, offset_support=support,
-                                    progress=progress, cancelled=cancelled)
+            return compute_features(scene.table, scales, selected, offset_support=support, storage_dtype=storage,
+                                    workers=workers, progress=progress, cancelled=cancelled)
 
         def completed(table):
             scene.table = table
@@ -607,8 +620,9 @@ class MainWindow(QMainWindow):
             scene.table = table
             self._refresh_scene(reset_camera=False)
 
+        storage = self.storage_dtype.currentText()
         self._start("Deriving feature…", lambda progress, cancelled: derive_feature(
-            scene.table, operation, columns, neighborhood=neighborhood, progress=progress, cancelled=cancelled,
+            scene.table, operation, columns, neighborhood=neighborhood, storage_dtype=storage, progress=progress, cancelled=cancelled,
         ), completed)
 
     def _destination(self, title, filename, filters, default_suffix):
@@ -667,6 +681,8 @@ class MainWindow(QMainWindow):
         index = 0 if scene.label_field or recipe["labels"] is None else 1
         mode, accepted = QInputDialog.getItem(self, "Apply dataset specification", "Labels", modes, index, False)
         if accepted:
+            workers = self.workers.value() or None
+
             def applied(dataset):
                 scene.dataset = dataset
                 self._refresh_scene(reset_camera=False)
@@ -678,7 +694,7 @@ class MainWindow(QMainWindow):
                     ))
 
             self._start("Applying dataset specification…", lambda progress, cancelled: apply_recipe(
-                scene.table, recipe, unlabeled=mode == modes[1],
+                scene.table, recipe, unlabeled=mode == modes[1], workers=workers,
                 progress=progress, cancelled=cancelled,
             ), applied)
 

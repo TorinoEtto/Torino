@@ -18,6 +18,7 @@ from .recipe import apply_recipe, create_recipe, engine_change_message, load_rec
 from .report import write_report
 from .statistics import DEFAULT_SAMPLE_SIZE, analyze
 from .store import export_features, load_scene, read_metadata, save_scene
+from .text_conversion import convert_text
 
 
 def _sample_size(value):
@@ -42,6 +43,8 @@ def _parser():
         command.add_argument("output", type=Path)
     importer.add_argument("--coordinate-unit", metavar="UNIT", help="Declare the unit without rescaling coordinates.")
     importer.add_argument("--coordinate-frame", help="Declare a stable name for a local coordinate frame.")
+    calculator.add_argument("--workers", type=int, help="Number of calculation workers. Defaults to available CPUs.")
+    calculator.add_argument("--storage-dtype", choices=("float32", "float64"), default="float32")
     calculator.add_argument("--radius", action="append", default=[], metavar="DECIMAL")
     calculator.add_argument("--radius-unit", metavar="UNIT")
     calculator.add_argument("--knn", action="append", type=int, default=[], metavar="K")
@@ -65,6 +68,7 @@ def _parser():
     apply.add_argument("output", type=Path)
     apply.add_argument("--recipe", type=Path, required=True)
     apply.add_argument("--unlabeled", action="store_true")
+    apply.add_argument("--workers", type=int, help="Number of calculation workers.")
     check = commands.add_parser("check", help="Check a dataset or compare two datasets.")
     check.add_argument("source", type=Path)
     check.add_argument("--recipe", type=Path)
@@ -72,6 +76,7 @@ def _parser():
     check.add_argument("--left-geometry", type=Path)
     check.add_argument("--right-geometry", type=Path)
     check.add_argument("--shared-frame", action="store_true", help="Confirm matching units and coordinate frame.")
+    check.add_argument("--strict-storage", action="store_true", help="Require the declared floating-point storage types.")
     check.add_argument("--strict", action="store_true", help="Treat overlap warnings as errors.")
     check.add_argument("--overlap-tolerance", type=float, default=0.0)
     check.add_argument("--missing-threshold", type=float, default=.05)
@@ -89,6 +94,12 @@ def _parser():
     derive_scale.add_argument("--radius", metavar="DECIMAL", help="Contrast radius for an unscaled column.")
     derive_scale.add_argument("--knn", type=int, metavar="K", help="Contrast neighbors for an unscaled column.")
     derive.add_argument("--radius-unit", metavar="UNIT")
+    derive.add_argument("--storage-dtype", choices=("float32", "float64"), default="float32")
+    converter = commands.add_parser("convert-text", help="Convert explicitly declared text columns to binary PLY.")
+    converter.add_argument("source", type=Path)
+    converter.add_argument("output", type=Path)
+    converter.add_argument("--columns", required=True, help="Comma-separated name:type declarations in source order.")
+    converter.add_argument("--delimiter", default="whitespace", help="whitespace, tab or one literal character.")
     statistics = commands.add_parser("analyze", help="Analyze feature columns and write HTML, CSV and figures.")
     statistics.add_argument("scenes", type=Path, nargs="+")
     statistics.add_argument("--output", type=Path, required=True)
@@ -122,7 +133,7 @@ def _run_check(args):
         left_geometry=_scene(args.left_geometry) if args.left_geometry else None,
         right_geometry=_scene(args.right_geometry) if args.right_geometry else None,
         shared_frame=args.shared_frame, overlap_tolerance=args.overlap_tolerance,
-        missing_threshold=args.missing_threshold, shift_threshold=args.shift_threshold, strict=args.strict,
+        missing_threshold=args.missing_threshold, shift_threshold=args.shift_threshold, strict=args.strict, strict_storage=args.strict_storage,
     )
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return 0 if report["ok"] else 1
@@ -167,7 +178,7 @@ def _run(args):
             return
         if args.command == "apply":
             table = apply_recipe(
-                _scene(args.source), load_recipe(args.recipe), unlabeled=args.unlabeled,
+                _scene(args.source), load_recipe(args.recipe), unlabeled=args.unlabeled, workers=args.workers,
             )
             save_scene(table, args.output)
             return read_metadata(table)
@@ -185,7 +196,7 @@ def _run(args):
                     offset_support = Neighborhood("knn", args.offset_knn)
                 updated = compute_features(
                     table, neighborhoods, args.feature, offset_support=offset_support,
-                    group=args.group,
+                    group=args.group, storage_dtype=args.storage_dtype, workers=args.workers,
                 )
                 if updated is table and same_path:
                     return read_metadata(table)
@@ -196,7 +207,8 @@ def _run(args):
                     neighborhood = Neighborhood("radius", args.radius, args.radius_unit)
                 elif args.knn is not None:
                     neighborhood = Neighborhood("knn", args.knn)
-                table = derive_feature(table, args.operation, args.column, neighborhood=neighborhood)
+                table = derive_feature(table, args.operation, args.column, neighborhood=neighborhood,
+                                       storage_dtype=args.storage_dtype)
             else:
                 table = export_features(table, args.column)
         save_scene(table, args.output)
@@ -208,6 +220,14 @@ def main(argv=None):
     args = parser.parse_args(argv)
     started = perf_counter()
     try:
+        if args.command == "convert-text":
+            columns = [field.strip().split(":") for field in args.columns.split(",")]
+            if any(len(field) != 2 for field in columns):
+                raise ValueError("Declare each text column as name:type.")
+            delimiter = {"whitespace": None, "tab": "\t"}.get(args.delimiter, args.delimiter)
+            with FileLock(f"{args.output.resolve()}.lock", timeout=10):
+                convert_text(args.source, args.output, columns, delimiter=delimiter)
+            return 0
         if args.command == "check":
             return _run_check(args)
         if args.command == "analyze":

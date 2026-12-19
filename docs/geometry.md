@@ -93,3 +93,20 @@ available. Contrasts and normal angles require one further neighborhood
 lookup and reduction. `normal_change` measures angles between normals.
 CloudCompare's `Normal_change_rate` field uses an eigenvalue ratio as
 described in the [numerical validation](cloudcompare-scene11.md).
+
+## Feature precision and workers
+
+Neighbor search, covariance matrices, eigenanalysis and local descriptors use
+binary64 arithmetic. Floating-point feature columns default to binary32
+storage. Coordinates and integer neighbor counts retain their original
+types. Use `--storage-dtype float64` to retain binary64 feature values,
+including when calculating a derived feature. Float64 arithmetic on input
+features previously stored in float32 uses their rounded values.
+
+Use `--workers N` to set the CPU worker count for neighborhood computation,
+or leave it unset to use the available CPUs on substantial scenes. Worker
+processes read shared, file-backed coordinate and attribute arrays and
+write results in point order. The progress callback runs on the caller's
+thread. Float32 and float64 builds can be compared using the same feature
+definitions. Use `--strict-storage` in a conformity check to require the
+declared floating-point widths as well.

@@ -111,3 +111,14 @@ five observed, selected classes after excluding class 0. The unlabeled
 MiniDijon report exercised distributions, correlations and redundancy. The
 complete Gravina set of 17 scenes is required to reproduce the univariate
 reference AUCs in the project brief.
+
+## Multiclass overview
+
+With more than two selected classes, the default heatmap shows the pooled
+directional ROC AUC for every class against the other selected classes.
+Each column represents one feature and, where applicable, one scale. The
+best-feature plot and table select the highest pooled oriented AUC
+(`max(AUC, 1 − AUC)`) per class and group, with alphabetical column order
+for ties. The table gives the direction (`higher_is_positive`,
+`lower_is_positive` or `tie`). Entries with too few valid observations remain
+blank. The menu and `separability.csv` include the pairwise comparisons.

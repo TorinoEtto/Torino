@@ -19,7 +19,7 @@ def cloud(tmp_path):
 
 def test_legacy_engine_cache_and_recipe_migrate(cloud, tmp_path):
     column, derived = "planarity__radius_2_m", "planarity__radius_2_m__contrast"
-    reference = compute_features(cloud, [Neighborhood("radius", "2", "m")], ["planarity"])
+    reference = compute_features(cloud, [Neighborhood("radius", "2", "m")], ["planarity"], storage_dtype="float64")
     metadata = read_metadata(reference)
     spec = metadata["features"][column]
     spec.update(engine="jakteristics", engine_version="0.6.2")

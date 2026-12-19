@@ -74,3 +74,20 @@ It produces a standalone interactive HTML file, CSV tables and PNG/SVG figures.
 The computation uses one spatial index and processes queries in blocks. It retains
 the scene and output feature columns in memory. See the [3-million-point
 performance check](docs/performance.md) and [release guide](docs/release.md).
+
+### Convert headerless ASCII point records
+
+Use `convert-text` to describe a text file explicitly before importing the
+resulting PLY. For ArCH with whitespace-separated coordinates, 8-bit RGB,
+class codes and normals, use:
+
+```sh
+torino-features convert-text 9_SMV_chapel_10.txt chapel10.ply \
+  --columns x:double,y:double,z:double,red:uchar,green:uchar,blue:uchar,class:uchar,nx:float,ny:float,nz:float
+torino-features import chapel10.ply chapel10.parquet --coordinate-unit m
+```
+
+Use `--delimiter tab` or `--delimiter ,` for explicitly delimited files.
+The input types determine the PLY property types. Direct point-cloud import
+detects LAS, LAZ, PLY and E57 from the file header and warns when the extension
+and detected format disagree.

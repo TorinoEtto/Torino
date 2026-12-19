@@ -7,6 +7,7 @@ import warnings
 
 import numpy as np
 import pyarrow as pa
+import pyarrow as pa
 from scipy.stats import ConstantInputWarning, mannwhitneyu, spearmanr
 
 from .local_features import RAW_RADIOMETRIC_FEATURES
@@ -161,7 +162,7 @@ def _contrasts(classes, positive):
             a, b = b, a
         yield "pairwise", a, b
     if len(classes) > 2:
-        for a in ([positive] if positive else classes):
+        for a in classes:
             yield "one_vs_rest", a, None
 
 
@@ -289,8 +290,12 @@ def _ranking_aliases(tables, info):
             left, right = _original_values(table, a), _original_values(table, b)
             finite = np.isfinite(left)
             observed |= bool(finite.any())
+            tolerance = sum(
+                np.finfo(np.float32).eps * (spec["standardization"] or {}).get("scale", 1)
+                for spec in (a, b) if table[spec["column"]].type == pa.float32()
+            )
             if not np.array_equal(finite, np.isfinite(right)) or not np.allclose(
-                left[finite], 1 - right[finite], rtol=0, atol=1e-12,
+                left[finite], 1 - right[finite], rtol=0, atol=max(1e-12, tolerance),
             ):
                 verified = False
                 break

@@ -185,15 +185,66 @@ def _distributions(plotly, Figure, output, descriptions, stem="", display=None):
     return figure
 
 
+def _class_overview(rows, features):
+    classes = sorted({row["positive"] for row in rows if row["kind"] == "one_vs_rest"})
+    names = list(features)
+    values = np.full((len(classes), len(names)), np.nan)
+    class_index = {name: index for index, name in enumerate(classes)}
+    column_index = {name: index for index, name in enumerate(names)}
+    best = {}
+    for row in rows:
+        if row["kind"] != "one_vs_rest" or row["auc"] is None:
+            continue
+        label, name = row["positive"], row["column"]
+        values[class_index[label], column_index[name]] = row["auc"]
+        previous = best.get(label)
+        if previous is None or (-row["oriented_auc"], name) < (-previous["oriented_auc"], previous["column"]):
+            best[label] = row
+    columns = [f"{_feature_label(features[name])} · {_scale(features[name])}" for name in names]
+    summary = [{
+        "class": label, "feature": _feature_label(features[best[label]["column"]]) if label in best else None,
+        "scale": _scale(features[best[label]["column"]]) if label in best else None,
+        **{key: best.get(label, {}).get(key) for key in ("auc", "oriented_auc", "direction")},
+    } for label in classes]
+    return classes, columns, values, summary
+
+
 def _auc_figures(plotly, Figure, output, rows, features, stem=""):
     by_contrast = {}
     for row in rows:
         by_contrast.setdefault(_contrast(row), []).append(row)
     heatmaps, curves = plotly.Figure(), plotly.Figure()
     if not by_contrast:
-        return heatmaps, curves
+        return heatmaps, curves, []
     choices, curve_groups, heat_groups = [], [], []
-    for index, (contrast, group) in enumerate(by_contrast.items()):
+    classes, columns, auc, summary = _class_overview(rows, features)
+    if classes:
+        choices.append("One-vs-rest overview")
+        heat_groups.append(0)
+        curve_groups.append(0)
+        heatmaps.add_trace(plotly.Heatmap(
+            x=columns, y=classes, z=auc, zmin=0, zmax=1, colorscale="RdBu", colorbar={"title": "ROC AUC"},
+        ))
+        _heatmap_static(Figure, output, stem + "auc-heatmap", "Pooled ROC AUC · one vs rest",
+                        columns, classes, auc, (0, 1), "RdBu")
+        labels = [row["class"] for row in summary]
+        scores = [row["oriented_auc"] for row in summary]
+        choices_per_class = [
+            f"{row['feature']} · {row['scale']}" if row["feature"] is not None else "" for row in summary
+        ]
+        curves.add_trace(plotly.Scatter(
+            x=labels, y=scores, mode="markers", text=choices_per_class, name="Best feature per class",
+        ))
+        fig = Figure(figsize=(max(7, len(labels) * .8), 5))
+        axis = fig.subplots()
+        axis.scatter(labels, [np.nan if score is None else score for score in scores])
+        for label, score, choice in zip(labels, scores, choices_per_class):
+            if score is not None:
+                axis.annotate(choice, (label, score), xytext=(3, -12), textcoords="offset points", fontsize=7)
+        axis.set(ylim=(.5, 1.04), ylabel="Oriented AUC", title="Best feature per class · one vs rest")
+        axis.tick_params(axis="x", labelrotation=30)
+        _save_figure(fig, output, stem + "auc-curves")
+    for index, (contrast, group) in enumerate(by_contrast.items(), start=int(bool(classes))):
         title = _contrast_title(contrast)
         choices.append(title)
         x, y, matrix = _auc_matrix(group, features)
@@ -242,7 +293,7 @@ def _auc_figures(plotly, Figure, output, rows, features, stem=""):
         )
     curves.update_yaxes(range=[.5, 1])
     curves.update_xaxes(type="category")
-    return heatmaps, curves
+    return heatmaps, curves, summary
 
 
 def write_report(analysis, output):
@@ -294,13 +345,16 @@ def write_report(analysis, output):
             axis_labels, axis_labels, corr_values, (-1, 1), "RdBu",
         )
         distribution = _distributions(go, Figure, output, by_column, stem, display)
-        heatmaps, curves = _auc_figures(
+        heatmaps, curves, best_by_class = _auc_figures(
             go, Figure, output, [row for row in pooled_auc if row["column"] in definitions],
             definitions, stem,
         )
         group_sections.extend([
             f"<h2>{group.capitalize()} features</h2>",
-            *(fragment(figure) for figure in (distribution, correlation, heatmaps, curves)),
+            *(fragment(figure) for figure in (heatmaps, curves, distribution, correlation)),
+            *(["<h3>Best feature and scale per class</h3>", _tables_html(
+                best_by_class, ("class", "feature", "scale", "auc", "oriented_auc", "direction"),
+            )] if best_by_class else []),
             "<details open><summary>Feature ranking</summary>",
             _tables_html([row for row in analysis.tables["rankings"] if row["group"] == group], HEADERS["rankings"], display),
             "</details><details><summary>Per-scene and pooled separability</summary>",

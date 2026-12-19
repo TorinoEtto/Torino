@@ -30,7 +30,15 @@ def test_auc_effect_size_orientation_and_scene_ranking(tmp_path):
     separation = result.tables["separability"]
     contrasts = {(row["kind"], row["positive"], row["negative"]) for row in separation}
     assert contrasts == {("pairwise", "0", "1"), ("pairwise", "2", "0"),
-                         ("pairwise", "2", "1"), ("one_vs_rest", "2", None)}
+                         ("pairwise", "2", "1"), ("one_vs_rest", "0", None),
+                         ("one_vs_rest", "1", None), ("one_vs_rest", "2", None)}
+    output = tmp_path / "multiclass"
+    html = write_report(result, output).read_text(encoding="utf-8")
+    assert "One-vs-rest overview" in html
+    assert "Best feature and scale per class" in html
+    assert "Pooled ROC AUC" in (output / "auc-heatmap.svg").read_text(encoding="utf-8")
+    assert "one vs rest" in (output / "auc-curves.svg").read_text(encoding="utf-8")
+
     pair = [row for row in separation if row["positive"] == "2" and row["negative"] == "0"
             and row["column"] == COLUMNS[0]]
     assert [row["auc"] for row in pair] == [.5, 1., 0.]

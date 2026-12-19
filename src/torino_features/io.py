@@ -4,6 +4,7 @@ from hashlib import file_digest
 from importlib.metadata import version
 import json
 from pathlib import Path
+import warnings
 
 import numpy as np
 import pyarrow as pa
@@ -144,16 +145,44 @@ def _export_manifest(source, fingerprint):
     return manifest
 
 
+class FormatMismatchWarning(UserWarning):
+    """The input filename extension differs from the detected format."""
+
+
+def _detect_format(source):
+    with source.open("rb") as stream:
+        signature = stream.read(8)
+    if signature.startswith(b"LASF"):
+        import laspy
+
+        with laspy.open(source) as reader:
+            return "laz" if reader.header.are_points_compressed else "las"
+    if signature.startswith((b"ply\n", b"ply\r\n")):
+        return "ply"
+    if signature == b"ASTM-E57":
+        return "e57"
+    raise ValueError(f"{source.name}: unrecognized point cloud signature. Expected LAS, LAZ, PLY or E57.")
+
+
 def import_cloud(source, *, coordinate_unit=None, coordinate_frame=None):
     """Import one file as an Arrow table with scene and source metadata."""
     source = Path(source)
-    readers = {".las": _read_las, ".laz": _read_las, ".ply": _read_ply, ".e57": _read_e57}
-    suffix = source.suffix.lower()
-    if suffix not in readers:
-        raise ValueError(f"Unsupported input format {suffix!r}. Use LAS, LAZ, PLY or E57.")
+    readers = {"las": _read_las, "laz": _read_las, "ply": _read_ply, "e57": _read_e57}
     fingerprint = _digest(source)
+    detected = _detect_format(source)
+    suffix = source.suffix.lower()
+    mismatch = None
+    if suffix != f".{detected}":
+        extension = suffix or "(none)"
+        mismatch = f"{source.name}: extension {extension} does not match detected {detected.upper()} format."
+        warnings.warn(mismatch, FormatMismatchWarning, stacklevel=2)
     manifest = _export_manifest(source, fingerprint)
-    table, details = readers[suffix](source)
+    try:
+        table, details = readers[detected](source)
+    except Exception as error:
+        raise ValueError(f"{source.name}: could not read {detected.upper()} point cloud: {error}") from error
+    if mismatch:
+        details["import_warnings"] = [mismatch]
     if manifest is not None:
         manifest_unit = manifest["scene"].get("coordinate_unit")
         if manifest_unit is not None:
@@ -186,7 +215,7 @@ def import_cloud(source, *, coordinate_unit=None, coordinate_frame=None):
         "scene_id": f"{source.stem}:{fingerprint}",
         "source_name": source.name,
         "source_sha256": fingerprint,
-        "format": suffix[1:],
+        "format": detected,
         "coordinate_unit": None,
         "label_candidates": candidates,
         "features": {},
