@@ -4,9 +4,21 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "computo-features"
-version = "0.3.0"
+version = "1.0.0"
 description = "Multiscale feature extraction and validation for 3D point-cloud datasets"
-keywords = ["point cloud", "LiDAR", "geometric descriptors", "radiometry", "research software"]
+# Author affiliation: Politecnico di Torino
+authors = [{ name = "Alessandra Spadaro" }]
+keywords = [
+  "point cloud",
+  "LiDAR",
+  "geometric descriptors",
+  "radiometry",
+  "research software",
+  "multi-scale features",
+  "covariance features",
+  "geometric feature",
+  "feature selection",
+]
 requires-python = ">=3.11"
 readme = "README.md"
 license = "MIT"
@@ -22,6 +34,9 @@ dependencies = [
   "scipy>=1.13",
   "threadpoolctl>=3.5",
 ]
+
+[project.urls]
+"Author ORCID" = "https://orcid.org/0009-0006-6925-8458"
 
 [project.optional-dependencies]
 test = ["pytest>=8"]

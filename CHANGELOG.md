@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.0 — Revision 3
+## 1.0.0
 
 - Detect LAS, LAZ, PLY and E57 from the file header and warn when the extension differs.
 - Store floating-point descriptors as float32 by default, with float64 computation
@@ -31,6 +31,3 @@ options with deprecation messages. Deprecated function names remain callable
 from `computo`. Revision 1–2 JSON specifications, Parquet scene and dataset
 files, and original export sidecars remain readable. The Python import and
 launcher names changed with the distribution.
-
-The first public release is planned as 1.0.0 after the scientific and
-archival checks described in the release guide.

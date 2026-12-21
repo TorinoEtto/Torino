@@ -94,9 +94,12 @@ The input types determine the PLY property types. Direct point-cloud import
 detects LAS, LAZ, PLY and E57 from the file header and warns when the extension
 and detected format disagree.
 
-
 ## Citation
 
-Cite **CompuTO Features** with the version and commit used for the analysis.
-Author and ORCID details will be completed for the first public release.
-Use the metadata in [CITATION.cff](CITATION.cff) and see the [release notes](CHANGELOG.md).
+Cite Alessandra Spadaro, Politecnico di Torino, *CompuTO Features*, version
+1.0.0. Include the commit used for the analysis. [ORCID](https://orcid.org/0009-0006-6925-8458) · [Citation metadata](CITATION.cff) · [Release notes](CHANGELOG.md)
+
+**DOI** Pending the Zenodo release.
+
+**Keywords** point cloud, multi-scale features, covariance features,
+geometric feature, feature selection.

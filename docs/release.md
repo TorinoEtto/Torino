@@ -24,7 +24,7 @@ independently, run `python scripts/desktop_smoke.py`. Pass
 
 Install the wheel in a new virtual environment and verify the startup
 commands. The desktop extra can be installed from the wheel using
-`python -m pip install "computo_features-0.3.0-py3-none-any.whl[desktop]"`.
+`python -m pip install "computo_features-1.0.0-py3-none-any.whl[desktop]"`.
 See the [desktop tutorial](desktop.md) for running it from Spyder and the
 [performance check](performance.md) for the documented workload.
 
@@ -49,11 +49,8 @@ redistribution terms and attribution for that specific material.
 
 ## Version and archive
 
-Revision 3 uses version 0.3.0 while testing and metadata are completed. The
-first public release is planned as 1.0.0. Confirm the paper or thesis citation
-authors and authenticated ORCID identifiers before replacing the placeholders
-in `CITATION.cff` and `.zenodo.json`. Add a Zenodo version DOI only after an
-authorized deposit creates it.
+Version 1.0.0 is the first public release version. The version DOI is pending
+the Zenodo release.
 
 1. Update the version in `pyproject.toml`, `CITATION.cff` and `.zenodo.json`. Confirm the
    citation authors and release notes with the project team.

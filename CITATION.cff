@@ -3,9 +3,12 @@ message: "If you use CompuTO Features in your research, please cite this softwar
 title: "CompuTO Features"
 type: software
 authors:
-  - name: "Author name (TBD)"
-    # Add the authenticated https://orcid.org/ URL before the 1.0.0 deposit.
-version: 0.3.0
+  - given-names: Alessandra
+    family-names: Spadaro
+    affiliation: Politecnico di Torino
+    orcid: "https://orcid.org/0009-0006-6925-8458"
+version: 1.0.0
+# doi: <Zenodo version DOI>
 license: MIT
 repository-code: "https://github.com/TorinoEtto/Torino"
 keywords:
@@ -14,3 +17,8 @@ keywords:
   - multiscale descriptors
   - radiometry
   - dataset validation
+  - point cloud
+  - multi-scale features
+  - covariance features
+  - geometric feature
+  - feature selection

@@ -2,16 +2,25 @@
   "title": "CompuTO Features",
   "description": "Research software to compute multiscale geometric and radiometric descriptors, quantify class separability, and validate datasets derived from 3D point clouds.",
   "upload_type": "software",
-  "version": "0.3.0",
+  "version": "1.0.0",
   "license": "MIT",
   "creators": [
-    {"name": "Author name (TBD)"}
+    {
+      "name": "Spadaro, Alessandra",
+      "orcid": "0009-0006-6925-8458",
+      "affiliation": "Politecnico di Torino"
+    }
   ],
   "keywords": [
     "3D point clouds",
     "LiDAR",
     "multiscale descriptors",
     "radiometry",
-    "dataset validation"
+    "dataset validation",
+    "point cloud",
+    "multi-scale features",
+    "covariance features",
+    "geometric feature",
+    "feature selection"
   ]
 }
