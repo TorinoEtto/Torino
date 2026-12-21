@@ -1,5 +1,7 @@
 # CompuTO Features
 
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25482850.svg)](https://doi.org/10.5281/zenodo.25482850)
+
 CompuTO Features is research software for multiscale geometric and radiometric
 feature extraction, class-separability analysis and dataset validation in 3D
 point clouds. Parquet scene and dataset files retain feature definitions, input
@@ -94,12 +96,11 @@ The input types determine the PLY property types. Direct point-cloud import
 detects LAS, LAZ, PLY and E57 from the file header and warns when the extension
 and detected format disagree.
 
-## Citation
+## How to cite
 
-Cite Alessandra Spadaro, Politecnico di Torino, *CompuTO Features*, version
-1.0.0. Include the commit used for the analysis. [ORCID](https://orcid.org/0009-0006-6925-8458) · [Citation metadata](CITATION.cff) · [Release notes](CHANGELOG.md)
+Spadaro, A. (2026). *CompuTO Features* (Version 1.0.0) [Computer software]. Zenodo. [https://doi.org/10.5281/zenodo.25482850](https://doi.org/10.5281/zenodo.25482850)
 
-**DOI** Pending the Zenodo release.
+Alessandra Spadaro is affiliated with Politecnico di Torino. [ORCID](https://orcid.org/0009-0006-6925-8458) · [Citation metadata](CITATION.cff) · [Release notes](CHANGELOG.md)
 
 **Keywords** point cloud, multi-scale features, covariance features,
 geometric feature, feature selection.

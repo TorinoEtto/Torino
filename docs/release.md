@@ -49,8 +49,9 @@ redistribution terms and attribution for that specific material.
 
 ## Version and archive
 
-Version 1.0.0 is the first public release version. The version DOI is pending
-the Zenodo release.
+Version 1.0.0 is the first public release version. The concept DOI covers all
+versions, and the version DOI identifies the 1.0.0 archive.
+[Concept DOI](https://doi.org/10.5281/zenodo.25482850) · [Version 1.0.0 DOI](https://doi.org/10.5281/zenodo.25482851)
 
 1. Update the version in `pyproject.toml`, `CITATION.cff` and `.zenodo.json`. Confirm the
    citation authors and release notes with the project team.
@@ -60,7 +61,7 @@ the Zenodo release.
 3. For an archival DOI, link the repository to Zenodo or deposit the tagged
    source archive manually if the repository cannot be linked. Verify
    authors, version, software license and repository link in the deposit.
-   After Zenodo issues the version DOI, add it to the citation metadata.
+   Record the version DOI in the `identifiers` list in `CITATION.cff`.
 
 Reproducing the historical 17-scene Gravina AUCs is a separate final
 verification. The package checks and the documented performance workload use
